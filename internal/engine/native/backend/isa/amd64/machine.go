@@ -2560,7 +2560,7 @@ func (m *machine) reloadYieldContexts() {
 
 func (m *machine) lowerCall(si *ssa.Instruction) {
 	isDirectCall := si.Opcode() == ssa.OpcodeCall
-	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall)
+	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall, false)
 
 	if isMemmove {
 		// Go's memmove *might* use all xmm0-xmm15, so we need to release them.
@@ -2612,7 +2612,10 @@ func (m *machine) lowerCall(si *ssa.Instruction) {
 	m.insertReturns(si, calleeABI, stackSlotSize)
 }
 
-func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall bool) (ssa.Value, ssa.FuncRef, bool, *backend.FunctionABI, int64) {
+// prepareCall moves the arguments of the call si to where the callee takes them. tail says that si is
+// a tail call: one whose arguments and results are all in registers becomes a jump (lowerTailCall),
+// which needs no stack of this frame's own. See canSkipStackBoundsCheck.
+func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall, tail bool) (ssa.Value, ssa.FuncRef, bool, *backend.FunctionABI, int64) {
 	var indirectCalleePtr ssa.Value
 	var directCallee ssa.FuncRef
 	var sigID ssa.SignatureID
@@ -2626,7 +2629,7 @@ func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall bool) (ssa.Value
 	calleeABI := m.c.GetFunctionABI(m.c.SSABuilder().ResolveSignature(sigID))
 
 	stackSlotSize := int64(calleeABI.AlignedArgResultStackSlotSize())
-	if m.maxRequiredStackSizeForCalls < stackSlotSize+16 {
+	if jump := tail && stackSlotSize == 0; !jump && m.maxRequiredStackSizeForCalls < stackSlotSize+16 {
 		m.maxRequiredStackSizeForCalls = stackSlotSize + 16 // 16 == return address + RBP.
 	}
 
@@ -2657,7 +2660,7 @@ func (m *machine) insertReturns(si *ssa.Instruction, calleeABI *backend.Function
 
 func (m *machine) lowerTailCall(si *ssa.Instruction) {
 	isDirectCall := si.Opcode() == ssa.OpcodeTailCallReturnCall
-	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall)
+	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall, true)
 	if isMemmove {
 		panic("memmove not supported in tail calls")
 	}
@@ -3099,13 +3102,21 @@ func (m *machine) requiredStackSize() int64 {
 }
 
 // canSkipStackBoundsCheck reports whether this function's prologue stack-bounds
-// check can be elided. A leaf (makes no call of any kind -- direct, indirect,
-// tail, or host-import -- so maxRequiredStackSizeForCalls stays 0, see
+// check can be elided. A leaf (makes no call that returns here -- direct,
+// indirect, or host-import -- so maxRequiredStackSizeForCalls stays 0, see
 // prepareCall) whose frame fits within the H7 MARGIN its caller already
 // reserved below it cannot overflow: by the invariant in backend/go_call.go
 // (point 3) every callee's frame base sits >= MARGIN above stackBottomPtr, and
 // a leaf never re-establishes that margin for a callee (it has none), so
 // eliding its check cannot compromise a deeper frame.
+//
+// A tail call whose arguments and results are all in registers does not make
+// a function less of a leaf. It is a jump taken after the epilogue: the stack
+// pointer is back where it was when this function was entered, so the callee's
+// frame base is this function's own, which sits >= MARGIN above stackBottomPtr
+// by the same point 3. The callee is thus entered as if this function's caller
+// had called it, and checks (or skips) for itself. A tail call with anything on
+// the stack is lowered as a call followed by a return, and counts as one.
 func (m *machine) canSkipStackBoundsCheck() bool {
 	return m.maxRequiredStackSizeForCalls == 0 &&
 		m.frameSize()+backend.LeafStackCheckHeadroomBytes <= backend.StackBoundsCheckMarginBytes
