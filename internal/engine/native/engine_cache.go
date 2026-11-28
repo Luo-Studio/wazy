@@ -25,6 +25,20 @@ var crc = crc32.MakeTable(crc32.Castagnoli)
 // fileCacheKey returns a key for the file cache.
 // In order to avoid collisions with the existing compiler, we do not use m.ID directly,
 // but instead we rehash it with magic.
+// cacheKey is fileCacheKey plus the engine's compile mode: code compiled for
+// guarded memories has no bounds checks and must never be loaded by an engine
+// that does not guard its memories, or the reverse.
+func (e *engine) cacheKey(m *wasm.Module) filecache.Key {
+	k := fileCacheKey(m)
+	if e.guardPages() {
+		h := sha256.New()
+		h.Write(k[:])
+		h.Write([]byte("wazy guard pages v1"))
+		h.Sum(k[:0])
+	}
+	return k
+}
+
 func fileCacheKey(m *wasm.Module) (ret filecache.Key) {
 	s := sha256.New()
 	s.Write(m.ID[:])
@@ -137,7 +151,7 @@ func (e *engine) addCompiledModuleToCache(module *wasm.Module, cm *compiledModul
 	if e.fileCache == nil || module.IsHostModule || module.NoCompilationCache || filecache.ReadOnly(e.fileCache) {
 		return
 	}
-	err = e.fileCache.Add(fileCacheKey(module), serializeCompiledModule(e.wazyVersion, cm))
+	err = e.fileCache.Add(e.cacheKey(module), serializeCompiledModule(e.wazyVersion, cm))
 	return
 }
 
@@ -148,7 +162,7 @@ func (e *engine) getCompiledModuleFromCache(module *wasm.Module) (cm *compiledMo
 
 	// Check if the entries exist in the external cache.
 	var cached io.ReadCloser
-	cached, hit, err = e.fileCache.Get(fileCacheKey(module))
+	cached, hit, err = e.fileCache.Get(e.cacheKey(module))
 	if !hit || err != nil {
 		return
 	}
@@ -168,7 +182,7 @@ func (e *engine) getCompiledModuleFromCache(module *wasm.Module) (cm *compiledMo
 		if filecache.ReadOnly(e.fileCache) {
 			return nil, false, filecache.ErrStale
 		}
-		return nil, false, e.fileCache.Delete(fileCacheKey(module))
+		return nil, false, e.fileCache.Delete(e.cacheKey(module))
 	}
 	return
 }

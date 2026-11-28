@@ -173,6 +173,12 @@ func NewEngine(ctx context.Context, enabledFeatures api.CoreFeatures, fc filecac
 	return e
 }
 
+// guardPages reports whether this engine compiles for guarded memories (see
+// platform.FeatureGuardPages).
+func (e *engine) guardPages() bool {
+	return e.enabledFeatures.IsEnabled(platform.FeatureGuardPages)
+}
+
 // HasCompiledModule implements wasm.Engine.
 func (e *engine) HasCompiledModule(module *wasm.Module, listeners []api.FunctionListener) (bool, error) {
 	if nativeapi.PerfMapEnabled {
@@ -372,7 +378,8 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 
 	if workers := api.GetCompilationWorkers(ctx); workers <= 1 {
 		// Compile with a single goroutine.
-		fe := frontend.NewFrontendCompiler(module, ssaBuilder, &cm.offsets, withListener, needSourceInfo)
+		fe := frontend.NewFrontendCompiler(module, ssaBuilder, &cm.offsets, withListener, needSourceInfo).
+			WithGuardPages(e.guardPages())
 
 		for i := range module.CodeSection {
 			if nativeapi.DeterministicCompilationVerifierEnabled {
@@ -429,6 +436,7 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 				ssaBuilder, be := unit.builder, unit.be
 				fe := frontend.NewFrontendCompiler(
 					module, ssaBuilder, &cm.offsets, withListener, needSourceInfo).
+					WithGuardPages(e.guardPages()).
 					WithTryTableMetadata(sharedTTM)
 
 				for {
@@ -701,6 +709,7 @@ func (e *engine) compileLocalWasmFunction(
 	// stores. Must be set before be.Compile(), which reserves the frame
 	// space (RegAlloc) and emits the stores (PostRegAlloc).
 	be.SetHasEHContext(len(fe.PendingEhEntries()) > 0)
+	be.SetNeedsExecCtxSlot(fe.HasUncheckedMemoryAccess())
 
 	// Now our ssaBuilder contains the necessary information to further lower them to
 	// machine code.
@@ -996,7 +1005,7 @@ func checkAddrInBytes(addr uintptr, b []byte) bool {
 
 // NewModuleEngine implements wasm.Engine.
 func (e *engine) NewModuleEngine(m *wasm.Module, mi *wasm.ModuleInstance) (wasm.ModuleEngine, error) {
-	me := &moduleEngine{gcEnabled: e.collectorEnabled()}
+	me := &moduleEngine{gcEnabled: e.collectorEnabled(), guardPages: e.guardPages() && !m.IsHostModule}
 
 	// Note: imported functions are resolved in moduleEngine.ResolveImportedFunction.
 	me.importedFunctions = make([]importedFunction, m.ImportFunctionCount)

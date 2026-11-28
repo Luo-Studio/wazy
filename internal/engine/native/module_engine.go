@@ -19,6 +19,10 @@ import (
 type (
 	// moduleEngine implements wasm.ModuleEngine.
 	moduleEngine struct {
+		// guardPages is set when this module's code was compiled for guarded
+		// memories (no bounds checks on non-shared 32-bit memories); see
+		// RequiresGuardedMemory.
+		guardPages bool
 		// opaquePtr equals &opaque[0].
 		opaquePtr *byte
 		parent    *compiledModule
@@ -352,6 +356,12 @@ func (m *moduleEngine) ResolveImportedMemory(index, indexInImportedModule wasm.I
 }
 
 // DoneInstantiation implements wasm.ModuleEngine.
+// RequiresGuardedMemory reports whether every non-shared 32-bit memory of this
+// instance must be a guarded one (wasm.MemoryInstance.Guarded), because the
+// code accesses them without bounds checks. The store refuses the
+// instantiation otherwise.
+func (m *moduleEngine) RequiresGuardedMemory() bool { return m.guardPages }
+
 func (m *moduleEngine) DoneInstantiation() {
 	if !m.module.Source.IsHostModule {
 		m.setupOpaque()

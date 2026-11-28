@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/samyfodil/wazy/api"
+	"github.com/samyfodil/wazy/internal/platform"
 	"github.com/samyfodil/wazy/internal/u32"
 	"github.com/samyfodil/wazy/internal/wasmdebug"
 )
@@ -992,7 +993,26 @@ func (m *ModuleInstance) buildMemory(module *Module, allocator api.MemoryAllocat
 	idx := module.ImportMemoryCount
 	for i := range module.MemorySection {
 		memSec := &module.MemorySection[i]
-		mem := NewMemoryInstance(memSec, allocator, m.Engine, s.memoryLimitPages(memSec))
+		a := allocator
+		guarded := false
+		if s.EnabledFeatures.IsEnabled(platform.FeatureGuardPages) && !memSec.IsShared && !memSec.IsMemory64 {
+			// Code this store's engine compiles has no bounds checks for such a
+			// memory, so it must live in a guard reservation (see
+			// platform.FeatureGuardPages). The embedder's allocator cannot
+			// promise that, so it is not used for these memories.
+			if a = platform.GuardMemoryAllocator(); a == nil {
+				return fmt.Errorf("memory[%d]: guard pages are not supported on this platform", i)
+			}
+			guarded = true
+		}
+		mem := NewMemoryInstance(memSec, a, m.Engine, s.memoryLimitPages(memSec))
+		if guarded && !platform.IsGuardedMemory(mem.expBuffer) {
+			if mem.expBuffer != nil {
+				mem.expBuffer.Free()
+			}
+			return fmt.Errorf("memory[%d]: could not reserve a guarded memory", i)
+		}
+		mem.Guarded = guarded
 		poolAuditHold(mem, m)
 		mem.definition = &module.MemoryDefinitionSection[idx]
 		mem.index = idx

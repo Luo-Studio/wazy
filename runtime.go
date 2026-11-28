@@ -165,17 +165,24 @@ func NewRuntimeWithConfig(ctx context.Context, rConfig RuntimeConfig) Runtime {
 			configEngine = interpreter.NewEngine
 		}
 	}
+	// The engine and the store see the guard-page pseudo feature (see
+	// platform.FeatureGuardPages); validation and the rest of the runtime
+	// keep the embedder's features.
+	engineFeatures := config.enabledFeatures
+	if config.memoryGuardPages && configKind == engineKindCompiler && platform.GuardPagesSupported() {
+		engineFeatures |= platform.FeatureGuardPages
+	}
 	var engine wasm.Engine
 	var cacheImpl *cache
 	if c := config.cache; c != nil {
 		// If the Cache is configured, we share the engine.
 		cacheImpl = c.(*cache)
-		engine = cacheImpl.initEngine(configKind, configEngine, ctx, config.enabledFeatures)
+		engine = cacheImpl.initEngine(configKind, configEngine, ctx, engineFeatures)
 	} else {
 		// Otherwise, we create a new engine.
-		engine = configEngine(ctx, config.enabledFeatures, nil)
+		engine = configEngine(ctx, engineFeatures, nil)
 	}
-	store := wasm.NewStore(config.enabledFeatures, engine)
+	store := wasm.NewStore(engineFeatures, engine)
 	// The decoder applies memoryLimitPages to a 32-bit memory's declared
 	// limits; the store applies both ceilings at instantiation, which is the
 	// only place a 64-bit memory's can be applied without rejecting modules the

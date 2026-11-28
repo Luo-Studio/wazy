@@ -1,0 +1,25 @@
+(module
+  (memory (export "memory") 1 4)
+  (func (export "load32") (param i32) (result i32) (i32.load (local.get 0)))
+  (func (export "load32_off") (param i32) (result i32) (i32.load offset=0xfffffff0 (local.get 0)))
+  (func (export "load64") (param i32) (result i64) (i64.load (local.get 0)))
+  (func (export "load8") (param i32) (result i32) (i32.load8_u (local.get 0)))
+  (func (export "loadv128") (param i32) (result i64) (i64x2.extract_lane 0 (v128.load (local.get 0))))
+  (func (export "store32") (param i32 i32) (i32.store (local.get 0) (local.get 1)))
+  (func (export "store64") (param i32 i64) (i64.store (local.get 0) (local.get 1)))
+  (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+  ;; a load in a loop that runs zero times must not trap
+  (func (export "loop") (param i32 i32) (result i32) (local i32)
+    (block $b (loop $l
+      (br_if $b (i32.eqz (local.get 1)))
+      (local.set 2 (i32.add (local.get 2) (i32.load (local.get 0))))
+      (local.set 1 (i32.sub (local.get 1) (i32.const 1)))
+      (br $l)))
+    (local.get 2))
+  ;; deep frames: the fault happens several calls down
+  (func $deep (param i32 i32) (result i32)
+    (if (result i32) (i32.eqz (local.get 1))
+      (then (i32.load (local.get 0)))
+      (else (i32.add (i32.const 1) (call $deep (local.get 0) (i32.sub (local.get 1) (i32.const 1)))))))
+  (func (export "deep") (param i32 i32) (result i32) (call $deep (local.get 0) (local.get 1)))
+)

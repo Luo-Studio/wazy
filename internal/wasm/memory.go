@@ -71,6 +71,10 @@ type MemoryInstance struct {
 	Shared        bool
 	// IsMemory64 is true when this memory is indexed by i64 rather than i32.
 	IsMemory64 bool
+	// Guarded is true when this memory sits at the start of a guard
+	// reservation (platform.FeatureGuardPages): code compiled with that
+	// feature accesses it without bounds checks.
+	Guarded bool
 	// nativeGrowCap is the byte length that the native engine may expose
 	// without calling back into Go. It is zero for shared and custom-allocator
 	// memories, whose growth must always use Grow.
@@ -1222,3 +1226,7 @@ func (m *MemoryInstance) Notify(offset uint64, count uint32) uint32 {
 
 	return res
 }
+
+// IsGuarded reports whether the memory sits in a guard reservation (see
+// Guarded).
+func (m *MemoryInstance) IsGuarded() bool { return m.Guarded }

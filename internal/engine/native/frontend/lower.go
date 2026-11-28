@@ -5115,12 +5115,16 @@ func (c *Compiler) memOpSetup(memIndex wasm.Index, baseAddr ssa.Value, constOffs
 	baseAddrID := baseAddr.ID()
 	ceil := constOffset + operationSizeInBytes
 
+	if c.guardPages && !c.memoryShared[memIndex] && !c.forceBoundsCheck {
+		return c.guardedMemOpAddress(memIndex, baseAddr)
+	}
+
 	// The linear-path known-safe-bounds cache (knownSafeBounds) is keyed only
 	// by baseAddrID, with no memory dimension in its cross-block merge -- see
 	// the multiMemory doc comment. Skip it outright for multi-memory modules;
 	// the dominance-based pass in ssa/pass.go (which IS memory-aware) still
 	// applies as a post-lowering optimization.
-	if !c.multiMemory {
+	if !c.multiMemory && !c.forceBoundsCheck {
 		if known := c.getKnownSafeBound(baseAddrID); known.valid() {
 			// We reuse the calculated absolute address even if the bound is not known to be safe.
 			address = known.absoluteAddr
@@ -5142,7 +5146,7 @@ func (c *Compiler) memOpSetup(memIndex wasm.Index, baseAddr ssa.Value, constOffs
 		}
 	}
 
-	if !c.multiMemory {
+	if !c.multiMemory && !c.forceBoundsCheck {
 		if a, ok := c.derivedSafeAddress(memIndex, baseAddr, ceil); ok {
 			return a
 		}
@@ -5228,6 +5232,58 @@ func (c *Compiler) memOpSetup(memIndex wasm.Index, baseAddr ssa.Value, constOffs
 	}
 	return
 }
+
+// guardedMemOpAddress returns the address of a load or store of a guarded
+// memory (see platform.FeatureGuardPages): memBase + zext(baseAddr), with no
+// bounds check. The memarg offset stays in the instruction's displacement,
+// and zext(baseAddr) + offset + size < 2^33 always lands inside the memory's
+// guard reservation, so an out-of-bounds access faults and the fault handler
+// turns it into the out-of-bounds trap. The function is marked as needing the
+// execution context slot that handler's stub reads.
+//
+// The absolute address is cached per base value like a checked one, so that
+// later accesses through the same base reuse it; the cached bound is
+// guardedBound, which only memOpSetup's unchecked path ever produces or
+// consumes, since forceBoundsCheck skips the cache lookups.
+func (c *Compiler) guardedMemOpAddress(memIndex wasm.Index, baseAddr ssa.Value) ssa.Value {
+	c.uncheckedMemAccess = true
+	// Insertion order: the base load and the address arithmetic below come
+	// first, then the caller inserts the access itself, the next load.
+	defer c.ssaBuilder.MarkNextAccessMayFault()
+	if !c.multiMemory {
+		if known := c.getKnownSafeBound(baseAddr.ID()); known.valid() && known.absoluteAddr.Valid() {
+			return known.absoluteAddr
+		}
+	}
+	builder := c.ssaBuilder
+	memBase := c.getMemoryBaseValue(memIndex, false)
+	index := baseAddr
+	if guardHardenIndex {
+		// The backend relies on every i32 in a register having bits 63:32
+		// clear and folds the zero extension away. With an explicit bounds
+		// check a value breaking that rule would only fail the check; here it
+		// would reach outside the reservation. Ireduce is always an explicit
+		// 32-bit move (movl), so the index is clean whatever its producer did.
+		wide := builder.AllocateInstruction().AsUExtend(baseAddr, 32, 64).Insert(builder).Return()
+		index = builder.AllocateInstruction().AsIreduce(wide, ssa.TypeI32).Insert(builder).Return()
+	}
+	ext := builder.AllocateInstruction().AsUExtend(index, 32, 64).Insert(builder).Return()
+	address := builder.AllocateInstruction().AsIadd(memBase, ext).Insert(builder).Return()
+	if !c.multiMemory {
+		c.recordKnownSafeBound(baseAddr.ID(), guardedBound, address)
+	}
+	return address
+}
+
+// guardHardenIndex makes guardedMemOpAddress zero-extend the index with an
+// explicit instruction instead of trusting the backend's i32 invariant. It
+// costs about 4% on an interpreter loop (measured on unkernel's kw_run), and
+// keeps a backend bug from turning into an access outside the reservation.
+const guardHardenIndex = true
+
+// guardedBound is the known-safe bound recorded for an unchecked access of a
+// guarded memory: every access through that base is safe.
+const guardedBound = ^uint64(0)
 
 // memOpSetup64 is memOpSetup for a memory with an i64 index type. Two things
 // separate it from the 32-bit form:
@@ -5341,6 +5397,12 @@ func (c *Compiler) memOpSetup64(memIndex wasm.Index, baseAddr ssa.Value, constOf
 // atomicMemOpSetup inserts the bounds check and calculates the address of the memory operation (loads/stores), including
 // the constant offset and performs an alignment check on the final address.
 func (c *Compiler) atomicMemOpSetup(memIndex wasm.Index, baseAddr ssa.Value, constOffset, operationSizeInBytes uint64) (address ssa.Value) {
+	// Atomics keep their explicit bounds check even in a guarded memory:
+	// memory.atomic.wait and notify hand the address to Go, which must never
+	// be given one in the guard region, and atomics are too rare to be worth
+	// telling the two kinds apart.
+	c.forceBoundsCheck = true
+	defer func() { c.forceBoundsCheck = false }()
 	builder := c.ssaBuilder
 
 	// An access both misaligned and out of bounds traps as misaligned, as the interpreter has it: the
@@ -5848,7 +5910,19 @@ func (c *Compiler) reloadAllMemories() {
 	}
 }
 
+// memoryGuarded reports whether memIndex is a guard-page memory (see
+// guardedMemOpAddress), whose base never moves.
+func (c *Compiler) memoryGuarded(memIndex wasm.Index) bool {
+	return c.guardPages && !c.memoryShared[memIndex] && !c.memoryIndex64[memIndex]
+}
+
 func (c *Compiler) reloadMemoryBaseLen(memIndex wasm.Index) {
+	if c.memoryGuarded(memIndex) {
+		// A guarded memory grows in place (its reservation is fixed), so its
+		// base, and every absolute address computed from it, stays valid.
+		_ = c.getMemoryLenValue(memIndex, true)
+		return
+	}
 	_ = c.getMemoryBaseValue(memIndex, true)
 	_ = c.getMemoryLenValue(memIndex, true)
 
