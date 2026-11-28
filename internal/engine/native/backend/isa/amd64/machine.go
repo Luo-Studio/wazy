@@ -87,6 +87,9 @@ type (
 		// backend.Machine.EhCtxSlotOffsets. P3.0 groundwork; nothing reads
 		// the slots yet.
 		hasEHContext bool
+		// needsExecCtxSlot is set (via SetNeedsExecCtxSlot) for functions
+		// with a memory access the guard fault stub may have to unwind.
+		needsExecCtxSlot bool
 		// yields are the yields lowered so far: see reloadYieldContexts.
 		yields        []*instruction
 		currentABI    *backend.FunctionABI
@@ -262,6 +265,7 @@ func (m *machine) Reset() {
 
 	m.stackBoundsCheckDisabled = false
 	m.hasEHContext = false
+	m.needsExecCtxSlot = false
 	m.yields = m.yields[:0]
 	m.regAlloc.Reset()
 	m.labelPositionPool.Reset()
@@ -372,6 +376,9 @@ const ehCtxReservedSlotSize = 16
 // SetHasEHContext implements backend.Machine.
 func (m *machine) SetHasEHContext(v bool) { m.hasEHContext = v }
 
+// SetNeedsExecCtxSlot implements backend.Machine.
+func (m *machine) SetNeedsExecCtxSlot(v bool) { m.needsExecCtxSlot = v }
+
 // EhCtxSlotOffsets implements backend.Machine.
 //
 // On amd64 spill slots grow upward from RSP (slot 0 lives at [RSP+0]), so the
@@ -388,7 +395,7 @@ func (m *machine) EhCtxSlotOffsets() (execCtxOffset, moduleCtxOffset int64) {
 // created during lowering, so len(trapIslands) is final by RegAlloc time. Yields
 // use it where it is there: see reloadYieldContexts.
 func (m *machine) needsCtxSlot() bool {
-	return m.hasEHContext || len(m.trapIslands) > 0
+	return m.hasEHContext || m.needsExecCtxSlot || len(m.trapIslands) > 0
 }
 
 // RegAlloc implements backend.Machine.
