@@ -168,6 +168,14 @@ type (
 		// nothing reads the slots yet, so runtime behavior is unchanged.
 		SetHasEHContext(v bool)
 
+		// SetNeedsExecCtxSlot records, for the function about to be
+		// compiled, that it has a memory access without an explicit bounds
+		// check (guard-page memories), so it must reserve the execCtx slot
+		// and store execCtx there in its prologue: the guard fault stub
+		// reloads execCtx from [SP + execCtxOffset] (see EhCtxSlotOffsets).
+		// Same call window as SetHasEHContext; Reset() clears it.
+		SetNeedsExecCtxSlot(v bool)
+
 		// EhCtxSlotOffsets returns the SP-relative, compile-time-constant
 		// byte offsets of the reserved per-frame slots that setupPrologue
 		// stores execCtx and moduleCtx into (from the entry-ABI registers:

@@ -37,6 +37,9 @@ func (m mockMachine) FrameSize() int64 { return 0 }
 // SetHasEHContext implements Machine.SetHasEHContext.
 func (m mockMachine) SetHasEHContext(bool) {}
 
+// SetNeedsExecCtxSlot implements Machine.SetNeedsExecCtxSlot.
+func (m mockMachine) SetNeedsExecCtxSlot(bool) {}
+
 // EhCtxSlotOffsets implements Machine.EhCtxSlotOffsets.
 func (m mockMachine) EhCtxSlotOffsets() (int64, int64) { return 0, 8 }
 

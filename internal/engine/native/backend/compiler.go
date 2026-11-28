@@ -136,6 +136,10 @@ type Compiler interface {
 	// must be called after Lower() and before RegAlloc() for the current
 	// function.
 	SetHasEHContext(v bool)
+
+	// SetNeedsExecCtxSlot forwards to the Machine method of the same name,
+	// with the same call window as SetHasEHContext.
+	SetNeedsExecCtxSlot(v bool)
 }
 
 // RelocationInfo represents the relocation information for a call instruction.
@@ -447,6 +451,11 @@ func (c *compiler) FrameSize() int64 {
 // SetHasEHContext implements Compiler.SetHasEHContext.
 func (c *compiler) SetHasEHContext(v bool) {
 	c.mach.SetHasEHContext(v)
+}
+
+// SetNeedsExecCtxSlot implements Compiler.SetNeedsExecCtxSlot.
+func (c *compiler) SetNeedsExecCtxSlot(v bool) {
+	c.mach.SetNeedsExecCtxSlot(v)
 }
 
 func (c *compiler) GetFunctionABI(sig *ssa.Signature) *FunctionABI {

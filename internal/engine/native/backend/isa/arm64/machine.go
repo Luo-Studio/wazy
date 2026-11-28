@@ -142,6 +142,9 @@ type (
 		// backend.Machine.EhCtxSlotOffsets. P3.0 groundwork; nothing reads
 		// the slots yet.
 		hasEHContext bool
+		// needsExecCtxSlot is set (via SetNeedsExecCtxSlot) for functions
+		// with a memory access the guard fault stub may have to unwind.
+		needsExecCtxSlot bool
 
 		regAllocStarted bool
 	}
@@ -311,6 +314,9 @@ const ehCtxReservedSlotSize = 16
 // SetHasEHContext implements backend.Machine.
 func (m *machine) SetHasEHContext(v bool) { m.hasEHContext = v }
 
+// SetNeedsExecCtxSlot implements backend.Machine.
+func (m *machine) SetNeedsExecCtxSlot(v bool) { m.needsExecCtxSlot = v }
+
 // EhCtxSlotOffsets implements backend.Machine.
 //
 // On arm64 spill-slot offsets are relative to SP but sit above the 16-byte
@@ -326,7 +332,7 @@ func (m *machine) EhCtxSlotOffsets() (execCtxOffset, moduleCtxOffset int64) {
 // context from it rather than have every trap site copy it to a register (see lowerExitIfTrueWithCodeShared
 // and emitTrapIslands). Trap islands are created during lowering, so len(trapIslands) is final by RegAlloc.
 func (m *machine) needsCtxSlot() bool {
-	return m.hasEHContext || len(m.trapIslands) > 0
+	return m.hasEHContext || m.needsExecCtxSlot || len(m.trapIslands) > 0
 }
 
 // RegAlloc implements backend.Machine Function.
@@ -357,6 +363,7 @@ func (m *machine) Reset() {
 	m.clobberedRegs = m.clobberedRegs[:0]
 	m.regAllocStarted = false
 	m.hasEHContext = false
+	m.needsExecCtxSlot = false
 	m.regAlloc.Reset()
 	m.spillSlotSize = 0
 	m.unresolvedAddressModes = m.unresolvedAddressModes[:0]

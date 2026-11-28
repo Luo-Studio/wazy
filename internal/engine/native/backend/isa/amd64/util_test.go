@@ -53,6 +53,8 @@ func (m *mockCompiler) CompiledBlockOffsets() []backend.CompiledBlockOffset { re
 func (m *mockCompiler) FrameSize() int64     { return 0 }
 func (m *mockCompiler) SetHasEHContext(bool) {}
 
+func (m *mockCompiler) SetNeedsExecCtxSlot(bool) {}
+
 func (m *mockCompiler) AddRelocationInfo(funcRef ssa.FuncRef, isTailCall bool) {
 	m.relocs = append(m.relocs, backend.RelocationInfo{FuncRef: funcRef, Offset: int64(len(m.buf))})
 }

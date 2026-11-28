@@ -113,6 +113,40 @@ func TestMachine_setupPrologue_ehContext(t *testing.T) {
 `, m.Format())
 }
 
+// TestMachine_setupPrologue_needsExecCtxSlot asserts that a function with an
+// unchecked access of a guarded memory stores execCtx (only) into the reserved
+// slot at [rsp+0], where the guard fault stub reloads it, and that RegAlloc
+// reserves that slot for it.
+func TestMachine_setupPrologue_needsExecCtxSlot(t *testing.T) {
+	_, _, m := newSetupWithMockContext()
+	m.DisableStackCheck()
+	m.SetNeedsExecCtxSlot(true)
+	require.True(t, m.needsCtxSlot())
+	m.spillSlotSize = ehCtxReservedSlotSize // as RegAlloc reserves when needsCtxSlot.
+	m.currentABI = &backend.FunctionABI{}
+
+	root := m.allocateNop()
+	m.rootInstr = root
+	udf := m.allocateInstr()
+	udf.asUD2()
+	root.next = udf
+	udf.prev = root
+
+	m.setupPrologue()
+	err := m.Encode(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, `
+	pushq %rbp
+	movq %rsp, %rbp
+	sub $16, %rsp
+	mov.q %rax, (%rsp)
+	ud2
+`, m.Format())
+
+	m.Reset()
+	require.False(t, m.needsCtxSlot())
+}
+
 func TestMachine_postRegAlloc(t *testing.T) {
 	for _, tc := range []struct {
 		exp           string
