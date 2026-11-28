@@ -87,6 +87,9 @@ type Compiler struct {
 	// (platform.FeatureGuardPages): loads and stores of a non-shared 32-bit
 	// memory then have no explicit bounds check (see guardedMemOpAddress).
 	guardPages bool
+	// memoryBaseHint is set when the module is compiled to take the base of its imported guarded memory
+	// from the execution context's hint (see memoryBaseByHint).
+	memoryBaseHint bool
 	// forceBoundsCheck makes memOpSetup emit an explicit check (and not reuse a
 	// cached bound) even in guard-page mode. Set by atomicMemOpSetup.
 	forceBoundsCheck bool
@@ -226,6 +229,14 @@ func NewFrontendCompiler(m *wasm.Module, ssaBuilder ssa.Builder, offset *nativea
 // platform.FeatureGuardPages). It must be called before lowering.
 func (c *Compiler) WithGuardPages(on bool) *Compiler {
 	c.guardPages = on
+	return c
+}
+
+// WithMemoryBaseHint compiles functions to take the base of an imported guarded memory from the execution
+// context's hint, which they check against their own (see api.WithMemoryBaseHint and memoryBaseByHint). It
+// must be called before lowering.
+func (c *Compiler) WithMemoryBaseHint(on bool) *Compiler {
+	c.memoryBaseHint = on
 	return c
 }
 
@@ -570,6 +581,9 @@ func (c *Compiler) LowerToSSA() {
 			base := ssa.ValueInvalid
 			if c.memoryGuarded(wasm.Index(i)) {
 				base = c.getMemoryBaseValue(wasm.Index(i), true)
+				if c.memoryBaseHint && i == 0 && c.m.ImportMemoryCount > 0 {
+					base = c.memoryBaseByHint(base)
+				}
 			}
 			c.guardedMemoryBase = append(c.guardedMemoryBase, base)
 		}

@@ -6206,6 +6206,45 @@ var memoryInstanceBufOffset = wasm.MemoryInstanceBufferOffset()
 
 var memoryInstanceNativeGrowCapOffset, memoryInstanceSizeOffset = wasm.MemoryInstanceNativeGrowOffsets()
 
+// memoryBaseByHint returns the value the function uses for the base of its imported guarded memory, given
+// own, the base read from this module's context (see api.WithMemoryBaseHint for whom this is for).
+//
+// A function entered through a table has its module context from the table's entry: own comes at the
+// end of a chain of loads (table, entry, function instance, context) that starts again at every entry,
+// and every memory access of the function would wait on it. The execution context is the same from entry
+// to entry, so a slot of it is read at once: the function reads the base that the last function left
+// there, compares it with own, and goes on with the slot's value when they are equal. The comparison
+// still waits on the chain, but it is only a branch, which the processor predicts and runs past; the
+// memory accesses wait on the slot alone. When the two differ, the function goes on with own and leaves
+// it in the slot. The value used is equal to own either way.
+func (c *Compiler) memoryBaseByHint(own ssa.Value) ssa.Value {
+	builder := c.ssaBuilder
+	slot := nativeapi.ExecutionContextOffsetMemoryBaseHint.U32()
+	load := builder.AllocateInstruction()
+	load.AsLoad(c.execCtxPtrValue, slot, ssa.TypeI64)
+	builder.InsertInstruction(load)
+	hint := load.Return()
+	differ := builder.AllocateInstruction().AsIcmp(hint, own, ssa.IntegerCmpCondNotEqual).Insert(builder).Return()
+
+	fix, cont := builder.AllocateBasicBlock(), builder.AllocateBasicBlock()
+	base := cont.AddParam(builder, ssa.TypeI64)
+	builder.AllocateInstruction().AsBrnz(differ, ssa.ValuesNil, fix).Insert(builder)
+	// Out of the way, after the rest of the function: the way on is then straight ahead.
+	builder.MarkUnlikelyEdge(builder.CurrentBlock(), fix)
+	c.insertJumpToBlock(c.allocateVarLengthValues(1, hint), cont)
+
+	builder.SetCurrentBlock(fix)
+	builder.Seal(fix)
+	store := builder.AllocateInstruction()
+	store.AsStore(ssa.OpcodeStore, own, c.execCtxPtrValue, slot)
+	builder.InsertInstruction(store)
+	c.insertJumpToBlock(c.allocateVarLengthValues(1, own), cont)
+
+	builder.SetCurrentBlock(cont)
+	builder.Seal(cont)
+	return base
+}
+
 func (c *Compiler) getMemoryBaseValue(memIndex wasm.Index, forceReload bool) ssa.Value {
 	if int(memIndex) < len(c.guardedMemoryBase) {
 		if v := c.guardedMemoryBase[memIndex]; v.Valid() {

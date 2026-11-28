@@ -109,7 +109,19 @@ const (
 	// ExecutionContextOffsetYieldSavedLR is the offset of `yieldSavedLR`, where arm64 code keeps
 	// the link register while it yields from a preemption check. See ssa.OpcodeYield.
 	ExecutionContextOffsetYieldSavedLR Offset = 744
+	// ExecutionContextOffsetMemoryBaseHint is the offset of `memoryBaseHint`, where a function of a module
+	// compiled with wasm.Module.MemoryBaseHint finds the base of its imported guarded memory, if the last
+	// such function that ran in this call had the same one. See MemoryBaseHintNone.
+	ExecutionContextOffsetMemoryBaseHint Offset = 752
 )
+
+// MemoryBaseHintNone is what executionContext.memoryBaseHint holds before any function has left a base
+// there. A function compares the hint with its own base and uses the hint when they are equal, so on a
+// processor that runs ahead of the comparison it may, for a few instructions it then discards, read memory
+// at the hint plus an index of the guest's choosing. No address within reach of such an index from this
+// value is one a 64-bit processor can map, where zero would have put the start of the process within
+// reach.
+const MemoryBaseHintNone uint64 = 1 << 63
 
 // AssertSavedRegistersFit panics if a save/restore layout that ends at absolute offset end
 // (exclusive) within native.executionContext would run past savedRegisters and into the fields

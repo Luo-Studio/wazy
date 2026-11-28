@@ -179,3 +179,93 @@ func TestIndirectCallContextFirst(t *testing.T) {
 		})
 	}
 }
+
+var baseAndIndex = regexp.MustCompile(`\((%\w+),%\w+`)
+
+// TestMemoryBaseHintCode pins the code of a function compiled to take the base of its imported guarded
+// memory from the execution context's hint (see api.WithMemoryBaseHint): it reads the hint and its own
+// base, compares them and goes straight on when they are equal, and the code that stores its own base in
+// the slot when they differ is out of the way, after the function's body.
+func TestMemoryBaseHintCode(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip()
+	}
+	features := api.CoreFeaturesV2 | api.CoreFeatureTailCall
+	slot := fmt.Sprintf("%d(%%", nativeapi.ExecutionContextOffsetMemoryBaseHint)
+	for _, tc := range []struct {
+		name, file  string
+		index       wasm.Index
+		guard, hint bool
+		wants       bool
+	}{
+		{name: "imported memory", file: "tail_chain_block.wasm", index: 0, guard: true, hint: true, wants: true},
+		{name: "imported memory, a loop", file: "tail_chain_block.wasm", index: 6, guard: true, hint: true, wants: true},
+		{name: "imported memory, not asked for", file: "tail_chain_block.wasm", index: 0, guard: true},
+		{name: "imported memory, no guard pages", file: "tail_chain_block.wasm", index: 0, hint: true},
+		{name: "the module's own memory", file: "tail_chain_kernel.wasm", index: 0, guard: true, hint: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, err := os.ReadFile("../../../../testdata/" + tc.file)
+			require.NoError(t, err)
+			m, err := binary.DecodeModule(bin, features, 4, false, 0, false, false)
+			require.NoError(t, err)
+			require.NoError(t, m.Validate(features))
+			ssab := ssa.NewBuilder()
+			offset := nativeapi.NewModuleContextOffsetData(m, false)
+			fc := frontend.NewFrontendCompiler(m, ssab, &offset, false, false).WithGuardPages(tc.guard).WithMemoryBaseHint(tc.hint)
+			fc.SetInlineLeaves(false)
+			be := backend.NewCompiler(context.Background(), newMachine(), ssab)
+			code := &m.CodeSection[tc.index]
+			typeIndex := m.FunctionSection[tc.index]
+			fc.Init(tc.index, typeIndex, &m.TypeSection[typeIndex], code.LocalTypes, code.Body, false, 0)
+			fc.LowerToSSA()
+			ssab.RunPasses()
+			be.Lower()
+			be.RegAlloc()
+			require.NoError(t, be.Finalize(context.Background()))
+			text := be.Format()
+			if !tc.wants {
+				require.False(t, strings.Contains(text, slot), text)
+				return
+			}
+			var lines []string
+			for _, l := range strings.Split(text, "\n") {
+				if strings.HasPrefix(l, "\t") { // not a label
+					lines = append(lines, strings.TrimSpace(l))
+				}
+			}
+			load, store, leave := -1, -1, -1
+			for i, l := range lines {
+				switch {
+				case strings.HasPrefix(l, "movq "+slot):
+					require.Equal(t, -1, load, text)
+					load = i
+				case strings.HasPrefix(l, "mov.q ") && strings.Contains(l, ", "+slot):
+					require.Equal(t, -1, store, text)
+					store = i
+				case leave < 0 && (l == "ret" || strings.HasPrefix(l, "tailCall")):
+					leave = i
+				}
+			}
+			require.True(t, load >= 0 && store >= 0 && leave >= 0, text)
+			// The hint is read, compared with the function's own base, and the function goes on.
+			require.True(t, strings.HasPrefix(lines[load+1], "cmpq %"), text)
+			require.True(t, strings.HasPrefix(lines[load+2], "jnz "), text)
+			require.False(t, strings.HasPrefix(lines[load+3], "jmp"), text)
+			// The store is past the first place the function leaves at.
+			require.True(t, store > leave, text)
+			// The function's first memory access (the first operand made of a base and an index)
+			// goes through the register the hint was read into: it does not wait for the function's
+			// own base, which only the comparison reads.
+			hint := lines[load][strings.LastIndex(lines[load], "%"):]
+			var base string
+			for _, l := range lines[load+3 : leave] {
+				if m := baseAndIndex.FindStringSubmatch(l); m != nil {
+					base = m[1]
+					break
+				}
+			}
+			require.Equal(t, hint, base, text)
+		})
+	}
+}

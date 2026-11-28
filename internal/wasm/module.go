@@ -217,6 +217,10 @@ type Module struct {
 	// added (see api.WithoutCompilationCache).
 	NoCompilationCache bool
 
+	// MemoryBaseHint compiles the module's functions to take the base of an imported guarded memory from the
+	// execution context's hint (see api.WithMemoryBaseHint). It changes the code, so it is part of ID.
+	MemoryBaseHint bool
+
 	// functionDefinitionSectionInitOnce guards FunctionDefinitionSection so that it is initialized exactly once.
 	functionDefinitionSectionInitOnce sync.Once
 
@@ -261,6 +265,10 @@ func (m *Module) AssignModuleID(wasm []byte, listeners []api.FunctionListener) {
 		binary.LittleEndian.PutUint32(m.ID[:], uint32(i))
 		m.ID[4] = boolToByte(l != nil)
 		h.Write(m.ID[:5])
+	}
+	if m.MemoryBaseHint {
+		// Not a byte a listener's entry can be: those are five bytes each.
+		h.Write([]byte("memory base hint"))
 	}
 	// Get checksum by passing the slice underlying m.ID.
 	h.Sum(m.ID[:0])

@@ -99,3 +99,9 @@ func RetainedStackLenForTest(f api.Function) int {
 
 // StackReleasesBeforeKeepForTest is stackReleasesBeforeKeep, for the end-to-end tests in native_test.
 const StackReleasesBeforeKeepForTest = stackReleasesBeforeKeep
+
+// MemoryBaseHintForTest reports what the execution context of f holds for the base of the memory of the
+// last function that left one there (see api.WithMemoryBaseHint), for the end-to-end tests in native_test.
+func MemoryBaseHintForTest(f api.Function) uint64 {
+	return f.(*callEngine).execCtx.memoryBaseHint
+}

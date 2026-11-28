@@ -379,7 +379,8 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 	if workers := api.GetCompilationWorkers(ctx); workers <= 1 {
 		// Compile with a single goroutine.
 		fe := frontend.NewFrontendCompiler(module, ssaBuilder, &cm.offsets, withListener, needSourceInfo).
-			WithGuardPages(e.guardPages())
+			WithGuardPages(e.guardPages()).
+			WithMemoryBaseHint(module.MemoryBaseHint)
 
 		for i := range module.CodeSection {
 			if nativeapi.DeterministicCompilationVerifierEnabled {
@@ -437,6 +438,7 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 				fe := frontend.NewFrontendCompiler(
 					module, ssaBuilder, &cm.offsets, withListener, needSourceInfo).
 					WithGuardPages(e.guardPages()).
+					WithMemoryBaseHint(module.MemoryBaseHint).
 					WithTryTableMetadata(sharedTTM)
 
 				for {

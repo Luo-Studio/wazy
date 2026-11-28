@@ -66,12 +66,32 @@ func TestTailChain(t *testing.T) {
 			variant{"compiler with guard pages, memory handed on", NewRuntimeConfigCompiler().WithMemoryGuardPages(true), true})
 	}
 
-	type call struct {
-		fn   string
-		args []uint64
-		// self is how often the step with its arguments on the stack calls itself.
-		self uint64
+	calls := tailChainCalls()
+
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			comp := NewRuntimeWithConfig(ctx, v.cfg.WithCoreFeatures(features))
+			defer comp.Close(ctx)
+			interp := NewRuntimeWithConfig(ctx, NewRuntimeConfigInterpreter().WithCoreFeatures(features))
+			defer interp.Close(ctx)
+			cm, im := tailChain(t, ctx, comp, v.viaMid), tailChain(t, ctx, interp, v.viaMid)
+			sameTailChainCalls(t, ctx, calls, cm, im, cm.Memory(), im.Memory())
+			require.Equal(t, uint32(4), cm.Memory().Size()/65536)
+		})
 	}
+}
+
+// tailChainCall is one call of an export of testdata/tail_chain_kernel.wat.
+type tailChainCall struct {
+	fn   string
+	args []uint64
+	// self is how often the step with its arguments on the stack calls itself.
+	self uint64
+}
+
+// tailChainCalls returns the calls TestTailChain makes.
+func tailChainCalls() []tailChainCall {
+	type call = tailChainCall
 	var calls []call
 	seed := uint64(0x9e3779b97f4a7c15)
 	next := func() uint64 {
@@ -101,36 +121,35 @@ func TestTailChain(t *testing.T) {
 		call{"run", []uint64{48, 3, 5, 3 | 3<<3 | 3<<6 | 3<<9}, 30000}, // the step with stack arguments, calling itself 30000 times
 		call{"deep", []uint64{48, 2, 5, 3 | 3<<3 | 3<<6, 1500}, 30000},
 	)
+	return calls
+}
 
-	for _, v := range variants {
-		t.Run(v.name, func(t *testing.T) {
-			comp := NewRuntimeWithConfig(ctx, v.cfg.WithCoreFeatures(features))
-			defer comp.Close(ctx)
-			interp := NewRuntimeWithConfig(ctx, NewRuntimeConfigInterpreter().WithCoreFeatures(features))
-			defer interp.Close(ctx)
-			cm, im := tailChain(t, ctx, comp, v.viaMid), tailChain(t, ctx, interp, v.viaMid)
-			for i, c := range calls {
-				what := fmt.Sprintf("call %d: %s(%#x), self %d", i, c.fn, c.args, c.self)
-				require.True(t, im.Memory().WriteUint64Le(32, c.self), what)
-				require.True(t, cm.Memory().WriteUint64Le(32, c.self), what)
-				want, werr := im.ExportedFunction(c.fn).Call(ctx, c.args...)
-				got, gerr := cm.ExportedFunction(c.fn).Call(ctx, c.args...)
-				if werr != nil || gerr != nil {
-					if werr == nil || gerr == nil {
-						t.Fatalf("%s: interpreter error %v, compiler error %v", what, werr, gerr)
-					}
-					const oob = "out of bounds memory access"
-					if strings.Contains(werr.Error(), oob) != strings.Contains(gerr.Error(), oob) {
-						t.Fatalf("%s: interpreter error %v, compiler error %v", what, werr, gerr)
-					}
-				} else {
-					require.Equal(t, want, got, what)
-				}
-				if !sameMemory(im.Memory(), cm.Memory()) {
-					t.Fatalf("%s: memories differ", what)
-				}
+// sameTailChainCalls makes each of calls on the compiler's owner cm and the interpreter's im: each must
+// return or trap the same way on both and leave the same memories. mems are the memories the calls work
+// on, the compiler's and the interpreter's in turn; each gets the call's self count first.
+func sameTailChainCalls(t *testing.T, ctx context.Context, calls []tailChainCall, cm, im api.Module, mems ...api.Memory) {
+	for i, c := range calls {
+		what := fmt.Sprintf("call %d: %s(%#x), self %d", i, c.fn, c.args, c.self)
+		for _, mem := range mems {
+			require.True(t, mem.WriteUint64Le(32, c.self), what)
+		}
+		want, werr := im.ExportedFunction(c.fn).Call(ctx, c.args...)
+		got, gerr := cm.ExportedFunction(c.fn).Call(ctx, c.args...)
+		if werr != nil || gerr != nil {
+			if werr == nil || gerr == nil {
+				t.Fatalf("%s: interpreter error %v, compiler error %v", what, werr, gerr)
 			}
-			require.Equal(t, uint32(4), cm.Memory().Size()/65536)
-		})
+			const oob = "out of bounds memory access"
+			if strings.Contains(werr.Error(), oob) != strings.Contains(gerr.Error(), oob) {
+				t.Fatalf("%s: interpreter error %v, compiler error %v", what, werr, gerr)
+			}
+		} else {
+			require.Equal(t, want, got, what)
+		}
+		for k := 0; k < len(mems); k += 2 {
+			if !sameMemory(mems[k], mems[k+1]) {
+				t.Fatalf("%s: memories %d differ", what, k/2)
+			}
+		}
 	}
 }

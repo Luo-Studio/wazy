@@ -206,6 +206,11 @@ type (
 		// yieldSavedLR is where arm64 code keeps the link register while it yields from a
 		// preemption check, since the call to the trampoline overwrites it. See ssa.OpcodeYield.
 		yieldSavedLR uintptr
+		// memoryBaseHint is the base of the imported guarded memory of the last function that ran in
+		// this call and was compiled to leave it here, or nativeapi.MemoryBaseHintNone. It is not a
+		// pointer the collector knows: a guarded memory's buffer is not Go memory. See
+		// api.WithMemoryBaseHint.
+		memoryBaseHint uint64
 	}
 )
 
