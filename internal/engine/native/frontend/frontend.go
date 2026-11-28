@@ -77,9 +77,20 @@ type Compiler struct {
 	// threading the same fix through the N-way predecessor intersection.
 	// A deliberately coarse ceiling: ship correct now, add the memory-aware merge
 	// if multi-memory codegen benchmarks show it's worth it.
-	multiMemory    bool
-	memoryShared   []bool
-	memoryMaxPages []uint64
+	multiMemory bool
+	// guardPages is set when the module is compiled for guarded memories
+	// (platform.FeatureGuardPages): loads and stores of a non-shared 32-bit
+	// memory then have no explicit bounds check (see guardedMemOpAddress).
+	guardPages bool
+	// forceBoundsCheck makes memOpSetup emit an explicit check (and not reuse a
+	// cached bound) even in guard-page mode. Set by atomicMemOpSetup.
+	forceBoundsCheck bool
+	// uncheckedMemAccess records, per function, whether it has an access
+	// without bounds check, so the backend reserves and fills the execution
+	// context slot the guard fault stub reads (see HasUncheckedMemoryAccess).
+	uncheckedMemAccess bool
+	memoryShared       []bool
+	memoryMaxPages     []uint64
 	// memoryIndex64 records, per memory index, whether that memory has an i64
 	// index type, in which case its address and length operands are full 64-bit
 	// values whose arithmetic can overflow. anyMemory64 is true if any does.
@@ -205,6 +216,19 @@ func NewFrontendCompiler(m *wasm.Module, ssaBuilder ssa.Builder, offset *nativea
 	c.declareModuleInvariants()
 	return c
 }
+
+// WithGuardPages compiles loads and stores of non-shared 32-bit memories
+// without explicit bounds checks, for memories in guard reservations (see
+// platform.FeatureGuardPages). It must be called before lowering.
+func (c *Compiler) WithGuardPages(on bool) *Compiler {
+	c.guardPages = on
+	return c
+}
+
+// HasUncheckedMemoryAccess reports whether the function just lowered has a
+// memory access without an explicit bounds check, which needs the backend's
+// execution context slot (see backend.Machine.SetNeedsExecCtxSlot).
+func (c *Compiler) HasUncheckedMemoryAccess() bool { return c.uncheckedMemAccess }
 
 // SetInlineLeaves turns off lowering small callees in place of their calls (see isInlinableLeaf), for
 // tests that pin how a call is lowered. It must be called before lowering.
@@ -474,6 +498,7 @@ func (c *Compiler) Init(idx, typIndex wasm.Index, typ *wasm.FunctionType, localT
 	c.needListener = needListener
 	c.selfInlinable = leafUnknown
 	c.pendingEhEntries = c.pendingEhEntries[:0]
+	c.uncheckedMemAccess = false
 	c.clearSafeBounds()
 	c.varLengthKnownSafeBoundWithIDPool.Reset()
 	c.knownSafeBoundsAtTheEndOfBlocks = c.knownSafeBoundsAtTheEndOfBlocks[:0]
@@ -528,6 +553,17 @@ func (c *Compiler) LowerToSSA() {
 	}
 	c.declareWasmLocals()
 	c.declareNecessaryVariables()
+	if c.guardPages && c.needMemory {
+		// A guarded memory's base never changes during a call (see
+		// reloadMemoryBaseLen), so it is loaded once, here, and that one value
+		// serves the whole function instead of being reloaded after every
+		// call. It costs nothing when unused: dead code elimination drops it.
+		for i := range c.memoryShared {
+			if c.memoryGuarded(wasm.Index(i)) {
+				_ = c.getMemoryBaseValue(wasm.Index(i), true)
+			}
+		}
+	}
 
 	c.lowerBody(entryBlock)
 }

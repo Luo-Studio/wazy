@@ -500,6 +500,17 @@ func (s *Store) instantiate(
 	if err = m.buildMemory(module, allocator, s); err != nil {
 		return nil, err
 	}
+	if g, ok := m.Engine.(interface{ RequiresGuardedMemory() bool }); ok && g.RequiresGuardedMemory() {
+		// The compiled code has no bounds checks for these memories: running
+		// it on a memory without a guard reservation would read and write
+		// past the memory's end. This also catches a module compiled for
+		// guard pages but given an unguarded imported memory.
+		for i, mem := range m.Memories {
+			if mem != nil && !mem.Shared && !mem.IsMemory64 && !mem.Guarded {
+				return nil, fmt.Errorf("memory[%d]: the module was compiled for guard-page memories but this memory has no guard reservation", i)
+			}
+		}
+	}
 	m.Exports = module.Exports
 	// ExportSection, not the Exports map: same entries, but a linear scan of a slice
 	// rather than a hashed bucket walk per instantiate.

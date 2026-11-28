@@ -25,3 +25,14 @@ func TestInterpreter(t *testing.T) {
 	upstream.Require(t, Testcases, "testdata/*.json", "build.spectest.v2")
 	spectest.Run(t, Testcases, context.Background(), wazy.NewRuntimeConfigInterpreter().WithCoreFeatures(enabledFeatures))
 }
+
+// TestCompilerGuardPages runs the suite with guard-page memories: loads and
+// stores have no explicit bounds checks and out-of-bounds accesses trap
+// through the fault handler (RuntimeConfig.WithMemoryGuardPages).
+func TestCompilerGuardPages(t *testing.T) {
+	if !platform.CompilerSupported() || !platform.GuardPagesSupported() {
+		t.Skip()
+	}
+	upstream.Require(t, Testcases, "testdata/*.json", "build.spectest.v2")
+	spectest.Run(t, Testcases, context.Background(), wazy.NewRuntimeConfigCompiler().WithCoreFeatures(enabledFeatures).WithMemoryGuardPages(true))
+}

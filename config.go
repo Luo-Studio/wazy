@@ -140,6 +140,21 @@ type RuntimeConfig interface {
 	// WithMemoryCapacityFromMax(true) takes precedence over this setting.
 	WithMemoryCapacityReservePages(memoryCapacityReservePages uint32) RuntimeConfig
 
+	// WithMemoryGuardPages places every non-shared 32-bit linear memory at
+	// the start of its own 8 GiB reservation of address space, where only the
+	// memory's current size is accessible, and compiles loads and stores of
+	// such memories without explicit bounds checks: an out-of-bounds access
+	// hits the inaccessible rest of the reservation, and a SIGSEGV handler
+	// that wazy installs in front of the Go runtime's turns that fault into
+	// the usual out-of-bounds trap. The memory's base never moves.
+	//
+	// It applies to the compiler on linux/amd64 only; elsewhere, and with the
+	// interpreter, it does nothing. A custom memory allocator
+	// (experimental.WithMemoryAllocator) is not used for guarded memories.
+	// Each guarded memory costs 8 GiB of virtual address space (not memory):
+	// the 128 TiB user address space fits about 16000 of them.
+	WithMemoryGuardPages(enabled bool) RuntimeConfig
+
 	// WithTableLimitElements overrides the maximum entries allowed per table. The
 	// default is 10,000,000, the limit browsers apply, which holds a table to
 	// 80MB of host memory. A table lives outside every linear memory, so
@@ -251,6 +266,7 @@ type runtimeConfig struct {
 	tableLimitElements         uint32
 	engineKind                 engineKind
 	dwarfDisabled              bool // negative as defaults to enabled
+	memoryGuardPages           bool
 	newEngine                  newEngine
 	cache                      CompilationCache
 	storeCustomSections        bool
@@ -372,6 +388,13 @@ func (c *runtimeConfig) WithMemoryCapacityFromMax(memoryCapacityFromMax bool) Ru
 func (c *runtimeConfig) WithMemoryCapacityReservePages(memoryCapacityReservePages uint32) RuntimeConfig {
 	ret := c.clone()
 	ret.memoryCapacityReservePages = memoryCapacityReservePages
+	return ret
+}
+
+// WithMemoryGuardPages implements RuntimeConfig.WithMemoryGuardPages.
+func (c *runtimeConfig) WithMemoryGuardPages(enabled bool) RuntimeConfig {
+	ret := c.clone()
+	ret.memoryGuardPages = enabled
 	return ret
 }
 
