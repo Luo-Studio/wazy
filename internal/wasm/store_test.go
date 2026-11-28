@@ -490,6 +490,9 @@ func (e *mockModuleEngine) MemoryGrown(Index) { e.memoryGrown++ }
 // DoneInstantiation implements the same method as documented on wasm.ModuleEngine.
 func (e *mockModuleEngine) DoneInstantiation() {}
 
+// ReferencesInstance implements the same method as documented on wasm.ModuleEngine.
+func (e *mockModuleEngine) ReferencesInstance(Reference) bool { return false }
+
 // FunctionInstanceReference implements the same method as documented on wasm.ModuleEngine.
 func (e *mockModuleEngine) FunctionInstanceReference(i Index) Reference {
 	return e.functionRefs[i]

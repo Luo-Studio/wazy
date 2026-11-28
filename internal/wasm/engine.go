@@ -111,4 +111,18 @@ type ModuleEngine interface {
 
 	// MemoryGrown notifies the engine that the memory at the given Index has grown.
 	MemoryGrown(index Index)
+
+	// ReferencesInstance reports whether ref, a non-null function reference in this engine's representation,
+	// needs this engine's module instance alive: the function runs in that instance, or ref points into memory
+	// the instance owns. A table may stop keeping the instance alive only while no entry does (see
+	// TableInstance.Unpin).
+	ReferencesInstance(ref Reference) bool
+}
+
+// FuncrefSource is implemented by an engine's api.Function for a function defined in wasm. It returns the reference
+// a table stores for the function, and the module instances that must stay alive while a table holds it: holder
+// owns the memory ref points into, owner runs the function. They are the same instance unless the function was
+// reached through an import.
+type FuncrefSource interface {
+	Funcref() (ref Reference, holder, owner *ModuleInstance)
 }

@@ -364,6 +364,22 @@ func (m *moduleEngine) TypeIDOfReference(ref wasm.Reference) wasm.FunctionTypeID
 	return nativeapi.PtrFromUintptr[functionInstance](uintptr(ref)).typeID
 }
 
+// ReferencesInstance implements wasm.ModuleEngine. A funcref is the address of a functionInstance: the
+// function runs in m's instance when the instance's context is the one it carries, and the functionInstance
+// lives in m's memory when it is an imported-function record in m's opaque context. (Memoized ref.func records
+// carry m's context, so the first test covers them.)
+func (m *moduleEngine) ReferencesInstance(ref wasm.Reference) bool {
+	if m.opaquePtr == nil {
+		return false
+	}
+	fi := nativeapi.PtrFromUintptr[functionInstance](uintptr(ref))
+	if fi.moduleContextOpaquePtr == m.opaquePtr {
+		return true
+	}
+	begin := uintptr(unsafe.Pointer(m.opaquePtr))
+	return uintptr(ref) >= begin && uintptr(ref) < begin+uintptr(len(m.opaque))
+}
+
 // FunctionInstanceReference implements wasm.ModuleEngine.
 func (m *moduleEngine) FunctionInstanceReference(funcIndex wasm.Index) wasm.Reference {
 	if funcIndex < m.module.Source.ImportFunctionCount {

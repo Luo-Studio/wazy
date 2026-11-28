@@ -20,6 +20,7 @@ func (m *ModuleInstance) ExportedTable(name string) api.Table {
 		externs:   isRefSubtypeOf(elem, RefTypeExternref, types),
 		anyExtern: isRefSubtypeOf(RefTypeExternref, elem.AsNullable(), types),
 		funcs:     isRefSubtypeOf(elem, RefTypeFuncref, types),
+		anyFunc:   isRefSubtypeOf(RefTypeFuncref, elem.AsNullable(), types),
 		nullable:  elem.IsNullable(),
 	}
 }
@@ -48,8 +49,9 @@ type exportedTable struct {
 	// externs is whether every entry is an externref, which Get may return. anyExtern is whether the table can
 	// hold any externref, which Set and Grow may store: not so for (ref null noextern), whose entries are all null.
 	externs, anyExtern bool
-	// funcs is whether every entry is a function reference, which Function may look up.
-	funcs bool
+	// funcs is whether every entry is a function reference, which Function may look up. anyFunc is whether the
+	// table can hold any function reference, which SetFunction may store.
+	funcs, anyFunc bool
 	// nullable is whether an entry may be null.
 	nullable bool
 }
@@ -99,4 +101,42 @@ func (e *exportedTable) Function(index uint32) api.Function {
 	// LookupFunction checks the entry against an expected type, as call_indirect does; the entry's own type
 	// always passes.
 	return e.m.LookupFunction(e.t, e.m.Engine.TypeIDOfReference(ref), index)
+}
+
+// SetFunction implements api.Table.SetFunction.
+func (e *exportedTable) SetFunction(index uint32, f api.Function) bool {
+	if !e.anyFunc || uint64(index) >= uint64(len(e.t.References)) {
+		return false
+	}
+	if f == nil {
+		if !e.nullable {
+			return false
+		}
+		e.t.References[index] = 0
+		return true
+	}
+	src, ok := f.(FuncrefSource)
+	if !ok {
+		return false // a host function has no reference a table can hold
+	}
+	ref, holder, owner := src.Funcref()
+	if holder.s != e.m.s || owner.s != e.m.s {
+		return false // another runtime: its type ids mean something else
+	}
+	// Pin before the store, so the collector never sees the entry without the instances it needs.
+	e.t.pin(holder)
+	if owner != holder {
+		e.t.pin(owner)
+	}
+	e.t.References[index] = ref
+	return true
+}
+
+// Unpin implements api.Table.Unpin.
+func (e *exportedTable) Unpin(m api.Module) bool {
+	mi, ok := m.(*ModuleInstance)
+	if !ok || mi.s != e.m.s {
+		return false
+	}
+	return e.t.Unpin(mi)
 }
