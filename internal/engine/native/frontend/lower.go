@@ -5258,7 +5258,9 @@ func (c *Compiler) guardedMemOpAddress(memIndex wasm.Index, baseAddr ssa.Value) 
 	builder := c.ssaBuilder
 	memBase := c.getMemoryBaseValue(memIndex, false)
 	index := baseAddr
-	if guardHardenIndex {
+	if def := builder.InstructionOfValue(baseAddr); def != nil && def.Opcode() == ssa.OpcodeIreduce {
+		// Already an explicit 32-bit move (i32.wrap_i64), clean by construction.
+	} else if guardHardenIndex {
 		// The backend relies on every i32 in a register having bits 63:32
 		// clear and folds the zero extension away. With an explicit bounds
 		// check a value breaking that rule would only fail the check; here it
@@ -6090,6 +6092,11 @@ var memoryInstanceBufOffset = wasm.MemoryInstanceBufferOffset()
 var memoryInstanceNativeGrowCapOffset, memoryInstanceSizeOffset = wasm.MemoryInstanceNativeGrowOffsets()
 
 func (c *Compiler) getMemoryBaseValue(memIndex wasm.Index, forceReload bool) ssa.Value {
+	if int(memIndex) < len(c.guardedMemoryBase) {
+		if v := c.guardedMemoryBase[memIndex]; v.Valid() {
+			return v
+		}
+	}
 	builder := c.ssaBuilder
 	variable := c.memoryBaseVariables[memIndex]
 	if !forceReload {

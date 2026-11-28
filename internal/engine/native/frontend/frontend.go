@@ -63,6 +63,11 @@ type Compiler struct {
 	// memoryMinSizeInBytes are index-correlated with the module's memory index
 	// space (imports first, then module-defined -- see wasm.Module.MemorySection).
 	memoryBaseVariables, memoryLenVariables []ssa.Variable
+	// guardedMemoryBase holds, per memory index, the base of a guarded memory
+	// loaded once in the entry block (see LowerToSSA), or ValueInvalid. The
+	// entry block dominates every block, so the value is usable anywhere in
+	// the function.
+	guardedMemoryBase []ssa.Value
 	needMemory                              bool
 	// multiMemory is true when the module has more than one memory. It gates
 	// the linear-path known-safe-bounds cache in memOpSetup (getKnownSafeBound/
@@ -499,6 +504,7 @@ func (c *Compiler) Init(idx, typIndex wasm.Index, typ *wasm.FunctionType, localT
 	c.selfInlinable = leafUnknown
 	c.pendingEhEntries = c.pendingEhEntries[:0]
 	c.uncheckedMemAccess = false
+	c.guardedMemoryBase = c.guardedMemoryBase[:0]
 	c.clearSafeBounds()
 	c.varLengthKnownSafeBoundWithIDPool.Reset()
 	c.knownSafeBoundsAtTheEndOfBlocks = c.knownSafeBoundsAtTheEndOfBlocks[:0]
@@ -558,10 +564,13 @@ func (c *Compiler) LowerToSSA() {
 		// reloadMemoryBaseLen), so it is loaded once, here, and that one value
 		// serves the whole function instead of being reloaded after every
 		// call. It costs nothing when unused: dead code elimination drops it.
+		c.guardedMemoryBase = c.guardedMemoryBase[:0]
 		for i := range c.memoryShared {
+			base := ssa.ValueInvalid
 			if c.memoryGuarded(wasm.Index(i)) {
-				_ = c.getMemoryBaseValue(wasm.Index(i), true)
+				base = c.getMemoryBaseValue(wasm.Index(i), true)
 			}
+			c.guardedMemoryBase = append(c.guardedMemoryBase, base)
 		}
 	}
 
