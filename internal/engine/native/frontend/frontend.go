@@ -68,7 +68,7 @@ type Compiler struct {
 	// entry block dominates every block, so the value is usable anywhere in
 	// the function.
 	guardedMemoryBase []ssa.Value
-	needMemory                              bool
+	needMemory        bool
 	// multiMemory is true when the module has more than one memory. It gates
 	// the linear-path known-safe-bounds cache in memOpSetup (getKnownSafeBound/
 	// recordKnownSafeBound): that cache's cross-block merge in
