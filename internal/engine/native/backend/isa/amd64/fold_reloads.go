@@ -140,8 +140,12 @@ func (m *machine) foldReloadInto(use *instruction, r regalloc.RealReg, mem opera
 		if dst == r || use.b1 && width < 8 {
 			return false
 		}
-	case imulImm:
+	case imulImm, rorxImm:
 		if use.b1 && width < 8 {
+			return false
+		}
+	case shiftX:
+		if regalloc.VReg(use.u1).RealReg() == r || use.b1 && width < 8 {
 			return false
 		}
 	case xmmRmR:
@@ -200,7 +204,7 @@ func (m *machine) deadAfter(instr *instruction, r regalloc.RealReg) bool {
 // Uses or Defs.
 func explicitOperands(k instructionKind) bool {
 	switch k {
-	case aluRmiR, cmpRmiR, imulImm, imm, movRR, movzxRmR, movsxRmR, mov64MR, lea, movRM, xmmMovRM, shiftR,
+	case aluRmiR, cmpRmiR, imulImm, rorxImm, shiftX, imm, movRR, movzxRmR, movsxRmR, mov64MR, lea, movRM, xmmMovRM, shiftR,
 		xmmRmR, xmmRmRVex, xmmUnaryRmR, xmmUnaryRmRImm, xmmRmRImm, xmmRmiReg, xmmCmpRmR, gprToXmm, xmmToGpr,
 		cmove, zeros, sourceOffsetInfo:
 		return true
@@ -213,7 +217,7 @@ func explicitOperands(k instructionKind) bool {
 // scalar SSE operation keeps the upper lanes of its destination.
 func overwrites(instr *instruction) bool {
 	switch instr.kind {
-	case imm, movRR, movzxRmR, movsxRmR, mov64MR, lea, imulImm, zeros, xmmToGpr, xmmRmRVex:
+	case imm, movRR, movzxRmR, movsxRmR, mov64MR, lea, imulImm, rorxImm, shiftX, zeros, xmmToGpr, xmmRmRVex:
 		return true
 	case gprToXmm:
 		op := sseOpcode(instr.u1)

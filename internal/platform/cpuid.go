@@ -31,6 +31,9 @@ const (
 	// CpuFeatureAmd64AVX2 is the flag to query CpuFeatureFlags.Has for AVX2, the 256-bit integer
 	// instructions, on amd64
 	CpuFeatureAmd64AVX2
+	// CpuFeatureAmd64BMI2 is the flag to query CpuFeatureFlags.Has for Bit Manipulation Instruction Set 2
+	// (e.g. RORX, SHLX) on amd64
+	CpuFeatureAmd64BMI2
 )
 
 const (

@@ -34,6 +34,7 @@ func Test_fileCacheKey_cpuFeatures(t *testing.T) {
 		platform.CpuFeatureAmd64SSE4_1,
 		platform.CpuFeatureAmd64BMI1,
 		platform.CpuFeatureAmd64ABM,
+		platform.CpuFeatureAmd64BMI2,
 	} {
 		platform.CpuFeatures = saved &^ flag
 		without := fileCacheKey(m)

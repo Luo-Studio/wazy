@@ -63,6 +63,11 @@ func (i *instruction) String() string {
 		return fmt.Sprintf("%s %s, %s", sseOpcode(i.u1), i.op1.format(false), i.op2.format(false))
 	case imulImm:
 		return fmt.Sprintf("imul $%d, %s, %s", int32(i.u1), i.op1.format(i.b1), i.op2.format(i.b1))
+	case rorxImm:
+		return fmt.Sprintf("rorx $%d, %s, %s", i.u1, i.op1.format(i.b1), i.op2.format(i.b1))
+	case shiftX:
+		count := newOperandReg(regalloc.VReg(i.u1))
+		return fmt.Sprintf("%sx %s, %s, %s", shiftROp(i.u2), count.format(i.b1), i.op1.format(i.b1), i.op2.format(i.b1))
 	case xmmRmRVex:
 		src1 := newOperandReg(regalloc.VReg(i.u1))
 		return fmt.Sprintf("v%s %s, %s, %s", sseOpcode(i.u2), i.op1.format(false), src1.format(false), i.op2.format(false))
@@ -863,6 +868,15 @@ const (
 	// register or memory.
 	imulImm
 
+	// rorxImm is BMI2's rorx: op2 = op1 rotated right by the constant u1, op1 a register or memory. It
+	// reads op1 without overwriting it and leaves the flags alone.
+	rorxImm
+
+	// shiftX is BMI2's shlx, shrx and sarx (u2 is the shiftROp): op2 = op1 shifted by the register in u1,
+	// op1 a register or memory. The count is taken modulo the operand size, as a shift by cl is; unlike
+	// that one it can be in any register, op1 is not overwritten and the flags are left alone.
+	shiftX
+
 	// XMM (scalar or vector) unary op: mov between XMM registers (32 64) (reg addr) reg.
 	//
 	// This differs from xmmRmR in that the dst register of xmmUnaryRmR is not used in the
@@ -1247,6 +1261,10 @@ func (k instructionKind) String() string {
 		return "xmmRmRVex"
 	case imulImm:
 		return "imulImm"
+	case rorxImm:
+		return "rorxImm"
+	case shiftX:
+		return "shiftX"
 	case gprToXmm:
 		return "gprToXmm"
 	case xmmUnaryRmR:
@@ -1536,6 +1554,38 @@ func (i *instruction) asImulImm(rm operand, imm uint32, rd regalloc.VReg, _64 bo
 	i.op1 = rm
 	i.op2 = newOperandReg(rd)
 	i.u1 = uint64(imm)
+	i.b1 = _64
+	return i
+}
+
+// asRorxImm makes i `rorx $count, rm, rd`: rd = rm rotated right by count bits.
+func (i *instruction) asRorxImm(rm operand, count byte, rd regalloc.VReg, _64 bool) *instruction {
+	if rm.kind != operandKindReg && rm.kind != operandKindMem {
+		panic("BUG")
+	}
+	i.kind = rorxImm
+	i.op1 = rm
+	i.op2 = newOperandReg(rd)
+	i.u1 = uint64(count)
+	i.b1 = _64
+	return i
+}
+
+// asShiftX makes i the BMI2 shift `op count, rm, rd`: rd = rm shifted by the low bits of count. op is a
+// left, logical right or arithmetic right shift.
+func (i *instruction) asShiftX(op shiftROp, rm operand, count, rd regalloc.VReg, _64 bool) *instruction {
+	if rm.kind != operandKindReg && rm.kind != operandKindMem {
+		panic("BUG")
+	}
+	switch op {
+	case shiftROpShiftLeft, shiftROpShiftRightLogical, shiftROpShiftRightArithmetic:
+	default:
+		panic("BUG: BMI2 has no rotate by a register")
+	}
+	i.kind = shiftX
+	i.op1 = rm
+	i.op2 = newOperandReg(rd)
+	i.u1, i.u2 = uint64(count), uint64(op)
 	i.b1 = _64
 	return i
 }
@@ -2641,6 +2691,8 @@ var defKinds = [instrMax]defKind{
 	xmmRmR:                 defKindNone,
 	xmmRmRVex:              defKindOp2,
 	imulImm:                defKindOp2,
+	rorxImm:                defKindOp2,
+	shiftX:                 defKindOp2,
 	xmmRmRImm:              defKindNone,
 	mov64MR:                defKindOp2,
 	movsxRmR:               defKindOp2,
@@ -2748,6 +2800,8 @@ var useKinds = [instrMax]useKind{
 	xmmRmR:                 useKindOp1Op2Reg,
 	xmmRmRVex:              useKindOp1U1Reg,
 	imulImm:                useKindOp1,
+	rorxImm:                useKindOp1,
+	shiftX:                 useKindOp1U1Reg,
 	xmmRmRImm:              useKindOp1Op2Reg,
 	mov64MR:                useKindOp1,
 	movzxRmR:               useKindOp1,

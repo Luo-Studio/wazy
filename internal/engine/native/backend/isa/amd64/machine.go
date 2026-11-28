@@ -2216,7 +2216,13 @@ func (m *machine) lowerAluRmiROp(si *ssa.Instruction, op aluRmiROpcode) {
 			return
 		}
 	}
-	rn := m.getOperand_Reg(xDef)
+	var rn operand
+	if op == aluRmiROpcodeAnd && yDef.IsFromInstr() && yDef.Instr.Constant() {
+		rn = m.lowerShiftedField(xDef, yDef.Instr.ConstantVal(), _64)
+	}
+	if rn.kind == 0 { // lowerShiftedField did not apply
+		rn = m.getOperand_Reg(xDef)
+	}
 	if op == aluRmiROpcodeAnd && yDef.IsFromInstr() && yDef.Instr.Constant() {
 		// x & 0xff and x & 0xffff are zero extensions of x's low byte or word:
 		// one movzx from x's register into rd, where the AND needs a copy of x
@@ -2302,6 +2308,42 @@ func (m *machine) lowerBnot(si *ssa.Instruction) {
 	m.copyTo(tmp, rd)
 }
 
+var fieldShifts = [...]ssa.Opcode{ssa.OpcodeUshr, ssa.OpcodeSshr}
+
+// lowerShiftedField handles the x of `(v >> k) & mask` with constant k and mask, the way a field is taken
+// out of a word. With BMI2, and when the AND is the shift's only user, the shift becomes one `rorx $k, v,
+// tmp`, which reads v without overwriting it, so no copy of v is needed first. A rotate puts v's low k
+// bits at the top of tmp, where a logical shift puts zeros and an arithmetic one copies of the sign; the
+// mask must therefore have none of its top k bits set, and the AND that the caller emits on tmp then
+// gives the same result for either shift. It returns tmp, or an unset operand when the pattern does not
+// apply and nothing was emitted.
+func (m *machine) lowerShiftedField(xDef backend.SSAValueDefinition, mask uint64, _64 bool) (tmp operand) {
+	if !m.cpuFeatures.Has(platform.CpuFeatureAmd64BMI2) ||
+		m.c.MatchInstrOneOf(xDef, fieldShifts[:]) == ssa.OpcodeInvalid {
+		return
+	}
+	bits := uint64(32)
+	if _64 {
+		bits = 64
+	} else {
+		mask = uint64(uint32(mask))
+	}
+	v, amt := xDef.Instr.Arg2()
+	amtDef := m.c.ValueDefinition(amt)
+	if !amtDef.IsFromInstr() || !amtDef.Instr.Constant() {
+		return
+	}
+	k := amtDef.Instr.ConstantVal() & (bits - 1)
+	if k == 0 || mask>>(bits-k) != 0 {
+		return
+	}
+	rv := m.getOperand_Reg(m.c.ValueDefinition(v))
+	xDef.Instr.MarkLowered()
+	r := m.c.AllocateVReg(xDef.Instr.Return().Type())
+	m.insert(m.allocateInstr().asRorxImm(rv, byte(k), r, _64))
+	return newOperandReg(r)
+}
+
 func (m *machine) lowerShiftR(si *ssa.Instruction, op shiftROp) {
 	x, amt := si.Arg2()
 	if !x.Type().IsInt() {
@@ -2314,6 +2356,15 @@ func (m *machine) lowerShiftR(si *ssa.Instruction, op shiftROp) {
 	opAmt := m.getOperand_Imm32_Reg(amtDef)
 	rx := m.getOperand_Reg(xDef)
 	rd := m.c.VRegOf(si.Return())
+
+	if opAmt.kind == operandKindReg && op != shiftROpRotateLeft && op != shiftROpRotateRight &&
+		m.cpuFeatures.Has(platform.CpuFeatureAmd64BMI2) {
+		// BMI2's shlx, shrx and sarx take the count from any register and write a third one, so there is
+		// neither a copy of x nor a copy of the count to rcx. Like the shift by cl they use the count
+		// modulo the operand size, which is what wasm asks for.
+		m.insert(m.allocateInstr().asShiftX(op, rx, opAmt.reg(), rd, _64))
+		return
+	}
 
 	// rx is being overwritten, so we first copy its value to a temp register,
 	// in case it is referenced again later.

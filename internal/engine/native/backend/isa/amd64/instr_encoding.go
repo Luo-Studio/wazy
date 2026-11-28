@@ -185,6 +185,30 @@ func (i *instruction) encode(c backend.Compiler) (needsLabelResolution bool) {
 			c.Emit4Bytes(imm)
 		}
 
+	case rorxImm:
+		// VEX.LZ.F2.0F3A.W0/W1 F0 /r ib.
+		if i.op1.kind == operandKindMem && i.op1.addressMode().kind() == amodeRipRel {
+			panic("BUG: a RIP-relative operand is resolved as if no immediate followed it")
+		}
+		dst := uint8(regEncodings[i.op2.reg().RealReg()])
+		encodeVexGpr(c, 3, 3, 0xf0, i.b1, dst, 0, i.op1)
+		c.EmitByte(byte(i.u1))
+	case shiftX:
+		// VEX.LZ.pp.0F38.W0/W1 F7 /r: pp is 66 for shlx, F2 for shrx and F3 for sarx.
+		var pp byte
+		switch shiftROp(i.u2) {
+		case shiftROpShiftLeft:
+			pp = 1
+		case shiftROpShiftRightArithmetic:
+			pp = 2
+		case shiftROpShiftRightLogical:
+			pp = 3
+		default:
+			panic("BUG: invalid shiftX")
+		}
+		dst := uint8(regEncodings[i.op2.reg().RealReg()])
+		count := uint8(regEncodings[regalloc.VReg(i.u1).RealReg()])
+		needsLabelResolution = encodeVexGpr(c, 2, pp, 0xf7, i.b1, dst, count, i.op1)
 	case xmmRmRVex:
 		pp, mapSel, opcode := vexEncoding(sseOpcode(i.u2))
 		dst := uint8(regEncodings[i.op2.reg().RealReg()])
@@ -1808,6 +1832,41 @@ func encodeVex3(c backend.Compiler, mapSel, pp, opcode byte, dst, src1 uint8, sr
 		return false
 	}
 	return encodeMemOperand(c, dst, src2.addressMode())
+}
+
+// encodeVexGpr emits a VEX-encoded general-purpose instruction (BMI2), L=0, always with the three-byte
+// prefix: dst in ModRM.reg, vvvv the register VEX.vvvv names (0 where the instruction has none: the
+// field is then all ones, as it must be), and rm, a register or memory, in ModRM.rm. mapSel is the opcode
+// map (2 = 0F38, 3 = 0F3A), pp the implied prefix (1 = 66, 2 = F3, 3 = F2), and w the 64-bit operand size.
+func encodeVexGpr(c backend.Compiler, mapSel, pp, opcode byte, w bool, dst, vvvv uint8, rm operand) (needsLabelResolution bool) {
+	var x, b uint8
+	switch rm.kind {
+	case operandKindReg:
+		b = regRexBit(uint8(regEncodings[rm.reg().RealReg()]))
+	case operandKindMem:
+		m := rm.addressMode()
+		switch m.kind() {
+		case amodeImmReg, amodeImmRBP:
+			b = regEncodings[m.base.RealReg()].rexBit()
+		case amodeRegRegShift:
+			x, b = regEncodings[m.index.RealReg()].rexBit(), regEncodings[m.base.RealReg()].rexBit()
+		}
+	default:
+		panic("BUG: invalid VEX operand")
+	}
+	var wBit byte
+	if w {
+		wBit = 0x80
+	}
+	c.EmitByte(0xc4)
+	c.EmitByte((regRexBit(dst)^1)<<7 | (x^1)<<6 | (b^1)<<5 | mapSel)
+	c.EmitByte(wBit | (^vvvv&0xf)<<3 | pp)
+	c.EmitByte(opcode)
+	if rm.kind == operandKindReg {
+		c.EmitByte(encodeModRM(0b11, regEncoding(dst), regEncoding(uint8(regEncodings[rm.reg().RealReg()]))))
+		return false
+	}
+	return encodeMemOperand(c, dst, rm.addressMode())
 }
 
 const (

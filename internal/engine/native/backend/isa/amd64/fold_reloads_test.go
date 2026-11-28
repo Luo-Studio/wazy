@@ -79,6 +79,78 @@ func TestMachine_foldReloads(t *testing.T) {
 			exp: "imul $7, 32(%rsp), %r15d",
 		},
 		{
+			name: "rotate into the reloaded register",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMov64MR(slot(24), rcxVReg),
+					m.allocateInstr().asRorxImm(newOperandReg(rcxVReg), 8, rcxVReg, true),
+				}
+			},
+			exp: "rorx $8, 24(%rsp), %rcx",
+		},
+		{
+			name: "64-bit rotate of a 32-bit slot",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMovzxRmR(extModeLQ, slot(16), rcxVReg),
+					m.allocateInstr().asRorxImm(newOperandReg(rcxVReg), 8, rcxVReg, true),
+				}
+			},
+			exp: "movzx.lq 16(%rsp), %rcx\nrorx $8, %rcx, %rcx",
+		},
+		{
+			name: "shift of the reloaded register by another one",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMovzxRmR(extModeLQ, slot(16), rcxVReg),
+					m.allocateInstr().asShiftX(shiftROpShiftRightLogical, newOperandReg(rcxVReg), rdxVReg, rcxVReg, false),
+				}
+			},
+			exp: "shrx %edx, 16(%rsp), %ecx",
+		},
+		{
+			name: "shift by the reloaded register",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMovzxRmR(extModeLQ, slot(16), rcxVReg),
+					m.allocateInstr().asShiftX(shiftROpShiftLeft, newOperandReg(rcxVReg), rcxVReg, rcxVReg, false),
+				}
+			},
+			exp: "movzx.lq 16(%rsp), %rcx\nshlx %ecx, %ecx, %ecx",
+		},
+		{
+			name: "64-bit shift of a 32-bit slot",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMovzxRmR(extModeLQ, slot(16), rcxVReg),
+					m.allocateInstr().asShiftX(shiftROpShiftRightArithmetic, newOperandReg(rcxVReg), rdxVReg, rcxVReg, true),
+				}
+			},
+			exp: "movzx.lq 16(%rsp), %rcx\nsarx %rdx, %rcx, %rcx",
+		},
+		{
+			name: "a shift into a third register ends the value before it",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMov64MR(slot(24), rcxVReg),
+					m.allocateInstr().asAluRmiR(aluRmiROpcodeXor, newOperandReg(rcxVReg), raxVReg, true),
+					m.allocateInstr().asShiftX(shiftROpShiftLeft, newOperandReg(rdxVReg), rsiVReg, rcxVReg, true),
+				}
+			},
+			exp: "xor 24(%rsp), %rax\nshlx %rsi, %rdx, %rcx",
+		},
+		{
+			name: "a rotate into a third register ends the value before it",
+			setup: func(m *machine, slot func(uint32) operand) []*instruction {
+				return []*instruction{
+					m.allocateInstr().asMov64MR(slot(24), rcxVReg),
+					m.allocateInstr().asAluRmiR(aluRmiROpcodeXor, newOperandReg(rcxVReg), raxVReg, true),
+					m.allocateInstr().asRorxImm(newOperandReg(rdxVReg), 3, rcxVReg, true),
+				}
+			},
+			exp: "xor 24(%rsp), %rax\nrorx $3, %rdx, %rcx",
+		},
+		{
 			name: "a partial write does not end the value",
 			setup: func(m *machine, slot func(uint32) operand) []*instruction {
 				return []*instruction{

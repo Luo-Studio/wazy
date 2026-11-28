@@ -91,6 +91,85 @@ func TestInstruction_format_encode(t *testing.T) {
 			wantFormat: "imul $3, (%rbp), %eax",
 			want:       "6b450003",
 		},
+		// BMI2: a rotate by a constant and the shifts by a register, each into a third register, as GNU as
+		// encodes them.
+		{
+			setup: func(i *instruction) {
+				i.asRorxImm(newOperandReg(raxVReg), 13, rcxVReg, true)
+			},
+			wantFormat: "rorx $13, %rax, %rcx",
+			want:       "c4e3fbf0c80d",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asRorxImm(newOperandReg(r15VReg), 5, r8VReg, false)
+			},
+			wantFormat: "rorx $5, %r15d, %r8d",
+			want:       "c4437bf0c705",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asRorxImm(newOperandMem(newAmodeImmReg(32, rspVReg)), 63, r12VReg, true)
+			},
+			wantFormat: "rorx $63, 32(%rsp), %r12",
+			want:       "c463fbf06424203f",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asRorxImm(newOperandMem(newAmodeRegRegShift(0x100, r13VReg, r10VReg, 2)), 1, r9VReg, false)
+			},
+			wantFormat: "rorx $1, 256(%r13,%r10,4), %r9d",
+			want:       "c4037bf08c950001000001",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asRorxImm(newOperandMem(newAmodeImmReg(0, rbpVReg)), 8, raxVReg, false)
+			},
+			wantFormat: "rorx $8, (%rbp), %eax",
+			want:       "c4e37bf0450008",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asShiftX(shiftROpShiftLeft, newOperandReg(raxVReg), rcxVReg, rdxVReg, true)
+			},
+			wantFormat: "shlx %rcx, %rax, %rdx",
+			want:       "c4e2f1f7d0",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asShiftX(shiftROpShiftRightLogical, newOperandReg(r15VReg), r9VReg, r8VReg, false)
+			},
+			wantFormat: "shrx %r9d, %r15d, %r8d",
+			want:       "c44233f7c7",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asShiftX(shiftROpShiftRightArithmetic, newOperandMem(newAmodeImmReg(16, rbpVReg)), r12VReg, raxVReg, true)
+			},
+			wantFormat: "sarx %r12, 16(%rbp), %rax",
+			want:       "c4e29af74510",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asShiftX(shiftROpShiftRightLogical, newOperandMem(newAmodeRegRegShift(0x100, r13VReg, r10VReg, 2)), raxVReg, r9VReg, true)
+			},
+			wantFormat: "shrx %rax, 256(%r13,%r10,4), %r9",
+			want:       "c402fbf78c9500010000",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asShiftX(shiftROpShiftLeft, newOperandMem(newAmodeImmReg(32, rspVReg)), r15VReg, rdiVReg, false)
+			},
+			wantFormat: "shlx %r15d, 32(%rsp), %edi",
+			want:       "c4e201f77c2420",
+		},
+		{
+			setup: func(i *instruction) {
+				i.asShiftX(shiftROpShiftRightArithmetic, newOperandReg(rsiVReg), rdxVReg, r14VReg, false)
+			},
+			wantFormat: "sarx %edx, %esi, %r14d",
+			want:       "c4626af7f6",
+		},
 		{
 			setup:      func(i *instruction) { i.asXmmRmRVex(sseOpcodePshufb, newOperandReg(xmm3VReg), xmm2VReg, xmm1VReg) },
 			wantFormat: "vpshufb %xmm3, %xmm2, %xmm1",

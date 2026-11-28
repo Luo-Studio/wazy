@@ -23,6 +23,9 @@ func loadCpuFeatureFlags() (flags CpuFeatureFlags) {
 	if cpu.X86.HasAVX2 {
 		flags |= CpuFeatureAmd64AVX2
 	}
+	if cpu.X86.HasBMI2 {
+		flags |= CpuFeatureAmd64BMI2
+	}
 	if cpu.X86.HasBMI1 {
 		flags |= CpuFeatureAmd64BMI1
 	}
