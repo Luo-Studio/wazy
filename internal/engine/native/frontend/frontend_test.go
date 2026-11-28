@@ -761,7 +761,7 @@ blk0: (v0:i64, v1:i64)
 blk0: (v0:i64, v1:i64)
 	v2:i32 = Iconst_32 0x28
 	v3:i32 = Iconst_32 0x5
-	v4:i32 = Iadd v2, v3
+	v4:i32 = Iconst_32 0x2d
 	Jump blk_ret, v4, v4
 `,
 		},

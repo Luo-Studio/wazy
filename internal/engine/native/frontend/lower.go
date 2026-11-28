@@ -94,6 +94,9 @@ type (
 		// frame's landing pad and catch clauses; see lowerCatchLanding.
 		landingBlk ssa.BasicBlock
 		catches    []catchClause
+		// knownStart and knownLen are where knownMemory.snaps holds what was known of memory at an
+		// if frame's if.
+		knownStart, knownLen int32
 	}
 
 	controlFrameKind byte
@@ -274,8 +277,8 @@ func (c *Compiler) state() *loweringState {
 
 func (c *Compiler) lowerCurrentOpcode() {
 	op := c.wasmFunctionBody[c.loweringState.pc]
-	if !keepsMemory(op) {
-		c.lastStore = storedValue{}
+	if !keepsMemory(op) && !keepsKnownAcross(op) {
+		c.known.reset()
 	}
 
 	if c.needSourceOffsetInfo {
@@ -341,6 +344,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		if v, ok := c.foldInlined(op, x, y); ok {
 			state.push(v)
 			break
@@ -359,6 +366,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		isub := builder.AllocateInstruction()
 		isub.AsIsub(x, y)
 		builder.InsertInstruction(isub)
@@ -379,6 +390,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		if v, ok := c.foldInlined(op, x, y); ok {
 			state.push(v)
 			break
@@ -1064,6 +1079,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		and := builder.AllocateInstruction()
 		and.AsBand(x, y)
 		builder.InsertInstruction(and)
@@ -1074,6 +1093,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		if v, ok := c.foldInlined(op, x, y); ok {
 			state.push(v)
 			break
@@ -1092,6 +1115,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		xor := builder.AllocateInstruction()
 		xor.AsBxor(x, y)
 		builder.InsertInstruction(xor)
@@ -1102,6 +1129,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		ishl := builder.AllocateInstruction()
 		ishl.AsIshl(x, y)
 		builder.InsertInstruction(ishl)
@@ -1112,6 +1143,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		ishl := builder.AllocateInstruction()
 		ishl.AsUshr(x, y)
 		builder.InsertInstruction(ishl)
@@ -1122,6 +1157,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		ishl := builder.AllocateInstruction()
 		ishl.AsSshr(x, y)
 		builder.InsertInstruction(ishl)
@@ -1132,6 +1171,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		rotl := builder.AllocateInstruction()
 		rotl.AsRotl(x, y)
 		builder.InsertInstruction(rotl)
@@ -1142,6 +1185,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		y, x := state.pop(), state.pop()
+		if v, ok := c.foldIntBinary(op, x, y); ok {
+			state.push(v)
+			break
+		}
 		rotr := builder.AllocateInstruction()
 		rotr.AsRotr(x, y)
 		builder.InsertInstruction(rotr)
@@ -1358,9 +1405,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 		builder.AllocateInstruction().
 			AsStore(opcode, value, addr, disp).
 			Insert(builder)
-		if opcode == ssa.OpcodeStore && !c.memoryShared[memIndex] {
-			c.lastStore = storedValue{blk: builder.CurrentBlock(), base: baseAddr, offset: offset, mem: memIndex, size: opSize, value: value}
-		}
+		c.noteStore(memIndex, baseAddr, offset, op, value)
 
 	case wasm.OpcodeI32Load,
 		wasm.OpcodeI64Load,
@@ -1402,7 +1447,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 		}
 
 		baseAddr := state.pop()
-		if v, ok := c.lastStore.forward(builder.CurrentBlock(), baseAddr, offset, memIndex, op); ok {
+		if v, ok := c.knownLoad(memIndex, baseAddr, offset, op); ok {
 			state.push(v)
 			break
 		}
@@ -1441,6 +1486,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 			panic("BUG")
 		}
 		builder.InsertInstruction(load)
+		c.noteLoad(memIndex, baseAddr, offset, opSize, op, load.Return())
 		state.push(load.Return())
 	case wasm.OpcodeBlock:
 		// Note: we do not need to create a BB for this as that would always have only one predecessor
@@ -1565,6 +1611,9 @@ func (c *Compiler) lowerCurrentOpcode() {
 			}
 		}
 
+		// Both arms start from what is known here: each has this block as its only predecessor.
+		header := builder.CurrentBlock()
+		knownStart, knownLen := c.known.snapshot(header)
 		state.ctrlPush(controlFrame{
 			kind:                         controlFrameKindIfWithoutElse,
 			originalStackLenWithoutParam: len(state.values) - len(bt.Params),
@@ -1572,9 +1621,12 @@ func (c *Compiler) lowerCurrentOpcode() {
 			followingBlock:               followingBlk,
 			blockType:                    bt,
 			clonedArgs:                   args,
+			knownStart:                   knownStart,
+			knownLen:                     knownLen,
 		})
 
 		builder.SetCurrentBlock(thenBlk)
+		c.known.moveTo(header, thenBlk)
 
 		// Then and Else (if exists) have only one predecessor.
 		builder.Seal(thenBlk)
@@ -1607,6 +1659,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 		}
 
 		builder.SetCurrentBlock(elseBlk)
+		c.known.restore(ifctrl.knownStart, ifctrl.knownLen, elseBlk, false)
 
 	case wasm.OpcodeEnd:
 		if state.unreachableDepth > 0 {
@@ -1616,6 +1669,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 
 		ctrl := state.ctrlPop()
 		followingBlk := ctrl.followingBlock
+		endBlk := builder.CurrentBlock()
 		if d := &state.dispatch; d.frame >= 0 {
 			switch i := len(state.controlFrames); {
 			case i == d.frame:
@@ -1684,6 +1738,26 @@ func (c *Compiler) lowerCurrentOpcode() {
 
 		builder.Seal(followingBlk)
 
+		// What is known of memory after the frame. A block or a loop that falls through stays in its
+		// block, and so does what is known there. An if's continuation with one predecessor has the
+		// facts of that one: of the else arm's end, or, with no else arm and a then arm that does not
+		// reach the end, of the if itself, through the empty else block. Any other continuation may
+		// merge paths.
+		isIf := ctrl.kind == controlFrameKindIfWithoutElse || ctrl.kind == controlFrameKindIfWithElse
+		switch {
+		case fallThrough:
+		case ctrl.kind == controlFrameKindIfWithoutElse && unreachable && followingBlk.Preds() == 1:
+			c.known.restore(ctrl.knownStart, ctrl.knownLen, followingBlk, true)
+		case ctrl.kind == controlFrameKindIfWithElse && !unreachable && followingBlk.Preds() == 1:
+			c.known.moveTo(endBlk, followingBlk)
+			c.known.snaps = c.known.snaps[:ctrl.knownStart]
+		default:
+			c.known.reset()
+			if isIf {
+				c.known.snaps = c.known.snaps[:ctrl.knownStart]
+			}
+		}
+
 		if fallThrough {
 			// Leave the frame's results on the stack exactly where the
 			// continuation block's parameters would have put them.
@@ -1728,6 +1802,7 @@ func (c *Compiler) lowerCurrentOpcode() {
 		}
 		if c.branchChecks(labelIndex) {
 			c.emitInlinePreemptCheck()
+			c.known.reset()
 		}
 
 		targetBlk, argNum := state.brTargetArgNumFor(labelIndex)
@@ -1781,7 +1856,8 @@ func (c *Compiler) lowerCurrentOpcode() {
 		}
 
 		// Now start translating the instructions after br_if.
-		builder.Seal(elseBlk) // Else of br_if has the current block as the only one successor.
+		builder.Seal(elseBlk)                           // Else of br_if has the current block as the only one successor.
+		c.known.moveTo(builder.CurrentBlock(), elseBlk) // which keeps what is known of memory
 		builder.SetCurrentBlock(elseBlk)
 
 	case wasm.OpcodeBrTable:

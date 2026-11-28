@@ -145,9 +145,8 @@ type Compiler struct {
 	inlineResults wasm.FunctionType
 	// vecSum is the vector sum being lowered, and where to look for the next.
 	vecSum vecSum
-	// lastStore is the last full-width store, while nothing that may write memory has run since in its
-	// block: a load of the same address and width takes its value instead of reading it back.
-	lastStore storedValue
+	// known is what the instruction being lowered may take as read of memory: see knownMemory.
+	known knownMemory
 
 	knownSafeBoundsAtTheEndOfBlocks   [] /* ssa.BlockID to */ knownSafeBoundsAtTheEndOfBlock
 	varLengthKnownSafeBoundWithIDPool nativeapi.VarLengthPool[knownSafeBoundWithID]
@@ -489,6 +488,8 @@ func SignatureForWasmFunctionType(typ *wasm.FunctionType) ssa.Signature {
 func (c *Compiler) Init(idx, typIndex wasm.Index, typ *wasm.FunctionType, localTypes []wasm.ValueType, body []byte, needListener bool, bodyOffsetInCodeSection uint64) {
 	c.ssaBuilder.Init(c.signatures[typ])
 	c.loweringState.reset()
+	c.known.reset()
+	c.known.snaps = c.known.snaps[:0]
 
 	c.wasmFunctionTypeIndex = typIndex
 	c.wasmLocalFunctionIndex = idx
