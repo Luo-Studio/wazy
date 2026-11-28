@@ -2679,7 +2679,20 @@ func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall, tail bool) (ind
 	// Note: See machine.SetupPrologue for the stack layout.
 	// The stack pointer decrease/increase will be inserted later in the compilation.
 
+	// The callee's module context, the second argument, is moved first when the call is an indirect one.
+	// It is then the last thing this function loaded, from the function instance it calls, and the callee
+	// waits on it for everything it reads through it. With the execution context moved first, into the
+	// register the allocator had often just put the callee's context in, that went to the stack and came
+	// back for its own move: a store and a load in the way of the callee's first load.
+	first := -1
+	if !isDirectCall && !isMemmove && len(args) > 1 {
+		first = 1
+		m.callerGenVRegToFunctionArg(calleeABI, first, m.c.VRegOf(args[first]), m.c.ValueDefinition(args[first]), stackSlotSize)
+	}
 	for i, arg := range args {
+		if i == first {
+			continue
+		}
 		reg := m.c.VRegOf(arg)
 		def := m.c.ValueDefinition(arg)
 		m.callerGenVRegToFunctionArg(calleeABI, i, reg, def, stackSlotSize)

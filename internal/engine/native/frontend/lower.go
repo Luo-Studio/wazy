@@ -4512,6 +4512,16 @@ func (c *Compiler) prepareCallIndirect(typeIndex, tableIndex uint32) (ssa.Value,
 	loadExecutablePtr.AsLoad(functionInstancePtr, nativeapi.FunctionInstanceExecutableOffset, ssa.TypeI64)
 	builder.InsertInstruction(loadExecutablePtr)
 	executablePtr := loadExecutablePtr.Return()
+
+	// Before transfer the control to the callee, we have to store the current module's moduleContextPtr
+	// into execContext.callerModuleContextPtr in case when the callee is a Go function.
+	//
+	// The store goes before the load of the callee's context, which the callee waits on for everything it
+	// reads through it: this module's context is usually in the register the call passes the callee's in,
+	// and the store is its last use before the call, so the callee's is then loaded straight into that
+	// register. Loaded before the store, it took another, which an argument's move often pushed it out
+	// of, to the stack and back.
+	c.storeCallerModuleContext()
 	loadModuleContextOpaquePtr := builder.AllocateInstruction()
 	loadModuleContextOpaquePtr.AsLoad(functionInstancePtr, nativeapi.FunctionInstanceModuleContextOpaquePtrOffset, ssa.TypeI64)
 	builder.InsertInstruction(loadModuleContextOpaquePtr)
@@ -4523,10 +4533,6 @@ func (c *Compiler) prepareCallIndirect(typeIndex, tableIndex uint32) (ssa.Value,
 	state.values = state.values[:tail]
 	args := c.allocateVarLengthValues(2+len(vs), c.execCtxPtrValue, moduleContextOpaquePtr)
 	args = args.Append(builder.VarLengthPool(), vs...)
-
-	// Before transfer the control to the callee, we have to store the current module's moduleContextPtr
-	// into execContext.callerModuleContextPtr in case when the callee is a Go function.
-	c.storeCallerModuleContext()
 
 	return executablePtr, typ, args
 }

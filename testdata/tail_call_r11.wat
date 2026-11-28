@@ -2,7 +2,7 @@
 ;; contexts, nine and ten integer arguments, the ninth in the last register there is for one (r11 on
 ;; amd64, which an indirect tail call also needs for the callee's address) and the tenth on the stack.
 ;; Floats do not count. See tail_call_r11_test.go.
-;; wasm-as --enable-tail-call tail_call_r11.wat -o tail_call_r11.wasm
+;; wasm-as --enable-tail-call --enable-multivalue tail_call_r11.wat -o tail_call_r11.wasm
 (module
  (type $t6 (func (param i64 i64 i64 i64 i64 i64) (result i64)))
  (type $t7 (func (param i64 i64 i64 i64 i64 i64 i64) (result i64)))
@@ -57,4 +57,38 @@
     (return_call_indirect (type $t7) (i64.sub (local.get 0) (i64.const 1)) (local.get 2) (local.get 3) (local.get 4) (local.get 5)
      (local.get 6) (i64.add (local.get 1) (local.get 0)) (i32.const 5)))))
  (elem (i32.const 5) $rec)
+ ;; Calls through the table from a function with more values alive than there are registers, so that
+ ;; some wait on the stack when the call is made: what each argument register gets must still be right.
+ (func (export "busy6") (type $t6)
+  (local $a i64) (local $b i64) (local $c i64) (local $d i64) (local $e i64) (local $f i64) (local $g i64) (local $h i64)
+  (local.set $a (i64.add (i64.mul (local.get 0) (i64.const 3)) (local.get 1)))
+  (local.set $b (i64.add (i64.mul (local.get 1) (i64.const 5)) (local.get 2)))
+  (local.set $c (i64.add (i64.mul (local.get 2) (i64.const 7)) (local.get 3)))
+  (local.set $d (i64.add (i64.mul (local.get 3) (i64.const 11)) (local.get 4)))
+  (local.set $e (i64.add (i64.mul (local.get 4) (i64.const 13)) (local.get 5)))
+  (local.set $f (i64.add (i64.mul (local.get 5) (i64.const 17)) (local.get 0)))
+  (local.set $g (i64.xor (local.get $a) (local.get $d)))
+  (local.set $h (i64.xor (local.get $b) (local.get $e)))
+  (return_call_indirect (type $t6)
+   (i64.add (local.get $a) (local.get 5)) (i64.add (local.get $b) (local.get 4)) (i64.add (local.get $c) (local.get 3))
+   (i64.add (local.get $d) (local.get 2)) (i64.add (i64.add (local.get $e) (local.get $g)) (local.get 1))
+   (i64.add (i64.add (local.get $f) (local.get $h)) (local.get 0))
+   (i32.wrap_i64 (i64.and (i64.add (local.get $c) (local.get $f)) (i64.const 0)))))
+ (func (export "busycall6") (type $t6)
+  (local $a i64) (local $b i64) (local $c i64) (local $d i64) (local $e i64) (local $f i64) (local $g i64) (local $h i64)
+  (local.set $a (i64.add (i64.mul (local.get 0) (i64.const 3)) (local.get 1)))
+  (local.set $b (i64.add (i64.mul (local.get 1) (i64.const 5)) (local.get 2)))
+  (local.set $c (i64.add (i64.mul (local.get 2) (i64.const 7)) (local.get 3)))
+  (local.set $d (i64.add (i64.mul (local.get 3) (i64.const 11)) (local.get 4)))
+  (local.set $e (i64.add (i64.mul (local.get 4) (i64.const 13)) (local.get 5)))
+  (local.set $f (i64.add (i64.mul (local.get 5) (i64.const 17)) (local.get 0)))
+  (local.set $g (i64.xor (local.get $a) (local.get $d)))
+  (local.set $h (i64.xor (local.get $b) (local.get $e)))
+  (i64.add
+   (call_indirect (type $t6)
+    (i64.add (local.get $a) (local.get 5)) (i64.add (local.get $b) (local.get 4)) (i64.add (local.get $c) (local.get 3))
+    (i64.add (local.get $d) (local.get 2)) (i64.add (i64.add (local.get $e) (local.get $g)) (local.get 1))
+    (i64.add (i64.add (local.get $f) (local.get $h)) (local.get 0))
+    (i32.wrap_i64 (i64.and (i64.add (local.get $c) (local.get $f)) (i64.const 0))))
+   (i64.xor (i64.xor (local.get $a) (local.get $b)) (i64.xor (local.get $c) (i64.xor (local.get $g) (local.get $h))))))
 )

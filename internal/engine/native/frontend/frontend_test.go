@@ -1857,8 +1857,8 @@ blk2: () <-- (blk0,blk1)
 	v17:i32 = Icmp neq, v14, v16
 	ExitIfTrue v17, v0, indirect_call_type_mismatch
 	v18:i64 = Load v11, 0x0
-	v19:i64 = Load v11, 0x8
 	Store v1, v0, 0x8
+	v19:i64 = Load v11, 0x8
 	v20:i32 = CallIndirect v18:sig2, v0, v19
 	Jump blk_ret, v20
 `,
