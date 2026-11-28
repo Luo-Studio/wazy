@@ -23,7 +23,7 @@ There are 4 cases that needs to be handled in the interpreter:
 Consistently with the WebAssembly spec, which states that a tail call behaves ["like a combination of `return` followed by a respective call](https://github.com/WebAssembly/tail-call/blob/main/proposals/tail-call/Overview.md#execution), 
 the compiler for both backends restores the stack as it would normally do in the epilogue (in fact, it invokes `setupEpilogueAfter()` in `postRegAlloc()`), then it jumps to the beginning of the function. 
 
-In particular, on `amd64`, indirect calls also move the function pointer to a safe (caller-saved) register (`r11`) to make sure it will not be overwritten in the epilogue.
+In particular, indirect calls also move the function pointer to a safe (caller-saved) register to make sure it will not be overwritten in the epilogue: `r11` on `amd64`, `x17` on `arm64`. The epilogue reloads the callee-saved registers the function used (and, on `arm64`, the link register), so a pointer left in one of those would be replaced by the caller's value before the jump.
 
 Similarly to the interpreter, in some cases the compiler will fall back to a plain call instead of a tail call. The rule of thumb is that _the compiler will handle tail calls as long as they are "compatible" with the calling convention of the target architecture_. In particular, both `amd64` and `arm64` will use register arguments for a certain number of arguments (depending on the architecture and the type of the arguments), above this threshold, arguments are passed on the stack. The compiler will handle the tail call as long as _no stack arguments are involved_; the reasons are:
 

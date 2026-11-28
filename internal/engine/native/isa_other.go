@@ -11,6 +11,8 @@ func newMachine() backend.Machine {
 	panic("unsupported architecture")
 }
 
+const codegenRevision = 0
+
 func inlinedCallAt(uintptr) bool { return false }
 
 // unwindStack is a function to unwind the stack, and appends return addresses to `returnAddresses` slice.

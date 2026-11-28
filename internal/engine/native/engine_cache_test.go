@@ -3,6 +3,7 @@ package native
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"hash/crc32"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"testing/iotest"
 
 	"github.com/samyfodil/wazy/internal/engine/native/nativeapi"
+	"github.com/samyfodil/wazy/internal/filecache"
+	"github.com/samyfodil/wazy/internal/platform"
 	"github.com/samyfodil/wazy/internal/testing/require"
 	"github.com/samyfodil/wazy/internal/u32"
 	"github.com/samyfodil/wazy/internal/u64"
@@ -521,4 +524,30 @@ func Test_fileCacheKey(t *testing.T) {
 	result := fileCacheKey(m)
 	require.Equal(t, original, m.ID)
 	require.NotEqual(t, original, result)
+}
+
+// Test_fileCacheKey_codegenRevision checks that a backend with a code revision
+// (arm64, since the indirect tail call fix) no longer finds the entries it wrote
+// before, and that a backend without one still finds its own.
+func Test_fileCacheKey_codegenRevision(t *testing.T) {
+	m := &wasm.Module{}
+	s := sha256.New()
+	s.Write([]byte("hello world"))
+	s.Sum(m.ID[:0])
+
+	// The key as it was computed before backends had a revision.
+	var before filecache.Key
+	s = sha256.New()
+	s.Write(m.ID[:])
+	s.Write(magic)
+	var cpu [8]byte
+	binary.LittleEndian.PutUint64(cpu[:], platform.CpuFeatures.Raw())
+	s.Write(cpu[:])
+	s.Sum(before[:0])
+
+	if codegenRevision == 0 {
+		require.Equal(t, before, fileCacheKey(m))
+	} else {
+		require.NotEqual(t, before, fileCacheKey(m))
+	}
 }

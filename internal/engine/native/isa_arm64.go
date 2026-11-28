@@ -12,6 +12,14 @@ func newMachine() backend.Machine {
 	return arm64.NewBackend()
 }
 
+// codegenRevision is part of the compilation cache key (fileCacheKey). It goes up
+// when a fix changes the code this backend emits for the same module, so that a
+// cache directory written before the fix does not hand the old code back.
+//
+//	1: an indirect tail call jumps through x17. Before, the epilogue could
+//	   replace the callee's address with the caller's value of its register.
+const codegenRevision = 1
+
 // inlinedCallAt reports whether the call returning to retAddr is from a copy of the body of the function
 // holding it, which has its own frame in a backtrace.
 func inlinedCallAt(retAddr uintptr) bool {

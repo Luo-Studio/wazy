@@ -333,6 +333,12 @@ func (m *machine) insertReturns(si *ssa.Instruction, calleeABI *backend.Function
 	}
 }
 
+// tailCallAddrVReg holds the callee's address of an indirect tail call across
+// the epilogue. It must be caller-saved (the epilogue reloads the callee-saved
+// registers), not the link register (reloaded too), not tmpRegVReg (the epilogue
+// builds large stack offsets in it) and not an argument register.
+var tailCallAddrVReg = x17VReg
+
 func (m *machine) lowerTailCall(si *ssa.Instruction) {
 	isDirectCall := si.Opcode() == ssa.OpcodeTailCallReturnCall
 	indirectCalleePtr, directCallee, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall)
@@ -348,9 +354,18 @@ func (m *machine) lowerTailCall(si *ssa.Instruction) {
 		tailJump.asTailCall(directCallee, calleeABI)
 		m.insert(tailJump)
 	case !isDirectCall && isAllRegs:
+		// The epilogue goes between this instruction and the jump (postRegAlloc),
+		// and it reloads every callee-saved register the function used, and the
+		// link register. A callee address the allocator put in one of those would
+		// be replaced by the caller's value before the jump. So, unlike a regular
+		// indirect call, the address goes in a fixed register that the epilogue
+		// never writes and that carries no argument: x17, the second
+		// intra-procedure-call scratch register (the amd64 backend uses r11).
+		// For details, see internal/engine/RATIONALE.md
 		ptr := m.compiler.VRegOf(indirectCalleePtr)
+		m.InsertMove(tailCallAddrVReg, ptr, ssa.TypeI64)
 		callInd := m.allocateInstr()
-		callInd.asTailCallIndirect(ptr, calleeABI)
+		callInd.asTailCallIndirect(tailCallAddrVReg, calleeABI)
 		m.insert(callInd)
 	case isDirectCall && !isAllRegs:
 		tailJump := m.allocateInstr()
