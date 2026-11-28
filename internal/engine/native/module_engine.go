@@ -340,19 +340,31 @@ func (m *moduleEngine) ResolveImportedMemory(index, indexInImportedModule wasm.I
 
 	var memInstPtr uint64
 	var memOwnerOpaquePtr uint64
+	// guardedBase is the base of the memory's buffer when the memory is a guarded one, and zero
+	// otherwise. A guarded memory's base never moves (it grows in place in its reservation), and its
+	// storage outlives every importer (see wasm.MemoryInstance's importers), so code compiled for
+	// guard pages reads the base here, off its own module context, instead of through the
+	// MemoryInstance: see nativeapi.ModuleContextOffsetData.ImportedGuardedMemoryBaseOffset.
+	var guardedBase uint64
 	if indexInImportedModule < inst.Source.ImportMemoryCount {
 		// The imported module itself imports this memory: read its already-resolved
 		// record so the chain of re-exports ultimately points at the true owner.
 		offset := importedME.parent.offsets.MemoryOffset(int(indexInImportedModule))
 		memInstPtr = binary.LittleEndian.Uint64(importedME.opaque[offset:])
 		memOwnerOpaquePtr = binary.LittleEndian.Uint64(importedME.opaque[offset+8:])
+		guardedBase = binary.LittleEndian.Uint64(importedME.opaque[offset+16:])
 	} else {
-		memInstPtr = uint64(uintptr(unsafe.Pointer(inst.Memories[indexInImportedModule])))
+		mem := inst.Memories[indexInImportedModule]
+		memInstPtr = uint64(uintptr(unsafe.Pointer(mem)))
 		memOwnerOpaquePtr = uint64(uintptr(unsafe.Pointer(importedME.opaquePtr)))
+		if mem.Guarded {
+			guardedBase = uint64(uintptr(unsafe.Pointer(unsafe.SliceData(mem.Buffer))))
+		}
 	}
 	offset := m.parent.offsets.MemoryOffset(int(index))
 	binary.LittleEndian.PutUint64(m.opaque[offset:], memInstPtr)
 	binary.LittleEndian.PutUint64(m.opaque[offset+8:], memOwnerOpaquePtr)
+	binary.LittleEndian.PutUint64(m.opaque[offset+16:], guardedBase)
 }
 
 // DoneInstantiation implements wasm.ModuleEngine.

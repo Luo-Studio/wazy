@@ -133,7 +133,8 @@ type ModuleContextOffsetData struct {
 	// one per memory in the module's memory index space (imports first, then
 	// module-defined). For an imported memory (index < the module's
 	// ImportMemoryCount), the record holds {*wasm.MemoryInstance, owner's
-	// opaque module context ptr}; the third field is unused padding. For a
+	// opaque module context ptr, buffer base pointer if the memory is a
+	// guarded one (which never moves) and zero otherwise}. For a
 	// local memory, it holds {buffer base pointer, byte length,
 	// *wasm.MemoryInstance}: the third field lets lowerLocalMemoryGrow's fast
 	// path reach the live MemoryInstance (for its nativeGrowCap/sizeBytes
@@ -193,6 +194,14 @@ const memoryRecordSize = 24
 // MemoryOffset returns the offset of the memoryIndex-th memory's record.
 func (m *ModuleContextOffsetData) MemoryOffset(memoryIndex int) Offset {
 	return m.MemoriesBegin + Offset(memoryIndex)*memoryRecordSize
+}
+
+// ImportedGuardedMemoryBaseOffset returns the offset of the buffer base pointer in the record of the
+// memoryIndex-th memory, which is an imported one: the base of a guarded memory, zero for any other
+// (see MemoriesBegin). Only code compiled for guard pages may use it, and only for a memory that such
+// code takes to be guarded: the store refuses to instantiate that code on any other memory.
+func (m *ModuleContextOffsetData) ImportedGuardedMemoryBaseOffset(memoryIndex int) Offset {
+	return m.MemoryOffset(memoryIndex) + 16
 }
 
 // LocalMemoryInstancePtrOffset returns the offset, within the memoryIndex-th

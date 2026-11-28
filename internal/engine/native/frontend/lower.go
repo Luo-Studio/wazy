@@ -6217,7 +6217,16 @@ func (c *Compiler) getMemoryBaseValue(memIndex wasm.Index, forceReload bool) ssa
 	opaqueOffset := c.offset.MemoryOffset(int(memIndex))
 
 	var ret ssa.Value
-	if memIndex < c.m.ImportMemoryCount {
+	if memIndex < c.m.ImportMemoryCount && c.memoryGuarded(memIndex) {
+		// The base of a guarded memory never moves, so the importer's module context holds it: one
+		// load, where the MemoryInstance costs two, the second waiting on the first. A function
+		// that is entered through a table, as an emulator's translated blocks are, waits on this
+		// before it can touch memory at all.
+		load := builder.AllocateInstruction()
+		load.AsLoad(c.moduleCtxPtrValue, c.offset.ImportedGuardedMemoryBaseOffset(int(memIndex)).U32(), ssa.TypeI64).MarkContextLoad()
+		builder.InsertInstruction(load)
+		ret = load.Return()
+	} else if memIndex < c.m.ImportMemoryCount {
 		loadMemInstPtr := builder.AllocateInstruction()
 		loadMemInstPtr.AsLoad(c.moduleCtxPtrValue, opaqueOffset.U32(), ssa.TypeI64).MarkContextLoad()
 		builder.InsertInstruction(loadMemInstPtr)

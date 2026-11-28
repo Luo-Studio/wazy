@@ -194,7 +194,9 @@ func (e *engine) getCompiledModuleFromCache(module *wasm.Module) (cm *compiledMo
 // fuel counter: entries from before it must not load, and builds that all call
 // themselves "dev" would otherwise share them. "NATIV4" yields through a
 // trampoline that preserves every register, which code from before calls wrongly.
-var magic = []byte{'N', 'A', 'T', 'I', 'V', '4'}
+// "NATIV5" is code that, compiled for guard pages, reads the base of an imported
+// memory from the importer's module context, where a build from before leaves zero.
+var magic = []byte{'N', 'A', 'T', 'I', 'V', '5'}
 
 // executablePadding returns the number of zero bytes between the end of the
 // code length field, which ends at offset in the entry, and the native code.
