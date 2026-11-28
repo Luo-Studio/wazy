@@ -467,6 +467,13 @@ func (m *machine) lowerBrTable(index ssa.Value, targets ssa.Values) {
 
 	targetCount := len(targets.View())
 
+	if c, ok := m.knownMax(index); ok && c <= uint64(targetCount-1) {
+		// The index is an AND with a constant that is a valid table index, so
+		// the whole register is already in range: no clamp.
+		m.lowerJmpTable(v, targets, targetCount)
+		return
+	}
+
 	// First, we need to do the bounds check.
 	maxIndex := m.c.AllocateVReg(ssa.TypeI32)
 	m.lowerIconst(maxIndex, uint64(targetCount-1), false)
@@ -477,7 +484,13 @@ func (m *machine) lowerBrTable(index ssa.Value, targets ssa.Values) {
 	cmov := m.allocateInstr().asCmove(condNB, newOperandReg(maxIndex), v, false)
 	m.insert(cmov)
 
-	// Now that v has the correct index. Load the address of the jump table into the addr.
+	m.lowerJmpTable(v, targets, targetCount)
+}
+
+// lowerJmpTable jumps through a jump table of targets with the in-range
+// index v (every bit of the 64-bit register counts).
+func (m *machine) lowerJmpTable(v regalloc.VReg, targets ssa.Values, targetCount int) {
+	// Load the address of the jump table into the addr.
 	addr := m.c.AllocateVReg(ssa.TypeI64)
 	leaJmpTableAddr := m.allocateInstr()
 	m.insert(leaJmpTableAddr)
@@ -500,6 +513,37 @@ func (m *machine) lowerBrTable(index ssa.Value, targets ssa.Values) {
 	targetSliceIndex := m.addJmpTableTarget(targets)
 	jmpTable.asJmpTableSequence(targetSliceIndex, targetCount)
 	m.insert(jmpTable)
+}
+
+// knownMax returns an upper bound c of v's whole 64-bit register when v is an
+// AND with a constant (c is then the constant), or an i32 Ireduce of one. An
+// AND with c leaves every bit above c's highest bit clear in the register,
+// whatever the other operand held, because c itself is held zero-extended (an
+// i32 constant) or is an i64 value. c is limited to MaxInt32, so an i32 AND is
+// right whether it was lowered as a 32-bit or a 64-bit instruction.
+func (m *machine) knownMax(v ssa.Value) (uint64, bool) {
+	def := m.c.SSABuilder().InstructionOfValue(v)
+	if def == nil {
+		return 0, false
+	}
+	switch def.Opcode() {
+	case ssa.OpcodeBand:
+		x, y := def.Arg2()
+		for _, a := range [2]ssa.Value{x, y} {
+			if d := m.c.SSABuilder().InstructionOfValue(a); d != nil && d.Opcode() == ssa.OpcodeIconst {
+				if c := d.ConstantVal(); c <= math.MaxInt32 {
+					return c, true
+				}
+			}
+		}
+	case ssa.OpcodeIreduce:
+		if v.Type() == ssa.TypeI32 && def.Arg().Type() == ssa.TypeI64 {
+			if c, ok := m.knownMax(def.Arg()); ok {
+				return c, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // preemptWordTop addresses the top byte of g.stackguard0, which holds its sign bit.
@@ -1273,6 +1317,14 @@ func (m *machine) LowerInstr(instr *ssa.Instruction) {
 
 		switch retVal.Type() {
 		case ssa.TypeI32:
+			if c, ok := m.knownMax(instr.Arg()); ok && c <= math.MaxUint32 {
+				// The source is a 64-bit AND with a small constant: its bits 63:32
+				// are already zero, so the narrowing is a plain copy, which the
+				// register allocator usually coalesces away.
+				src := m.getOperand_Reg(m.c.ValueDefinition(instr.Arg()))
+				m.copyTo(src.reg(), rd)
+				break
+			}
 			// Narrowing to i32 is a plain 32-bit move: writing a 32-bit register zeroes
 			// bits 63:32 of the destination, which discards the high half of the source
 			// exactly as Ireduce requires. extModeLQ with movzx encodes as 0x8b /r
