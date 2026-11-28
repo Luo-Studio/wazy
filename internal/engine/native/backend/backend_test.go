@@ -273,26 +273,18 @@ L1 (SSA Block: blk1):
 			afterLoweringARM64: `
 L0 (SSA Block: blk0):
 	mov x128?, x0
-	mov x131?, xzr
-	cbnz w131?, L1
-L2 (SSA Block: blk2):
-	movz x132?, #0x3, lsl 0
-	str w132?, [x128?]
-	mov x133?, sp
-	str x133?, [x128?, #0x38]
-	adr x134?, #0x0
-	str x134?, [x128?, #0x30]
+	movz x130?, #0x3, lsl 0
+	str w130?, [x128?]
+	mov x131?, sp
+	str x131?, [x128?, #0x38]
+	adr x132?, #0x0
+	str x132?, [x128?, #0x30]
 	exit_sequence x128?
-L1 (SSA Block: blk1):
-	ret
 `,
 			afterFinalizeARM64: `
 L0 (SSA Block: blk0):
 	stp x30, xzr, [sp, #-0x10]!
 	str xzr, [sp, #-0x10]!
-	mov x8, xzr
-	cbnz w8, #0x34 (L1)
-L2 (SSA Block: blk2):
 	movz x8, #0x3, lsl 0
 	str w8, [x0]
 	mov x8, sp
@@ -300,10 +292,6 @@ L2 (SSA Block: blk2):
 	adr x8, #0x0
 	str x8, [x0, #0x30]
 	exit_sequence x0
-L1 (SSA Block: blk1):
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
 `,
 		},
 		{
@@ -316,28 +304,18 @@ L0 (SSA Block: blk0):
 	mov x8, xzr
 L1 (SSA Block: blk1):
 	ands wzr, w8, #0xfff
-	b.eq #0x40, (L8)
-L9:
+	b.eq #0x20, (L6)
+L7:
 L4 (SSA Block: blk4):
 	add w8, w8, #0x1
-	orr w9, wzr, #0x1
-	cbnz w9, #-0x10 (L1)
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
-L6 (SSA Block: blk6):
-	b #-0x20 (L1)
-L5 (SSA Block: blk5):
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
+	b #-0xc (L1)
 L3 (SSA Block: blk3):
 	yield x0
-	b #-0x40 (L1)
-L8:
+	b #-0x20 (L1)
+L6:
 	ldr x27, [x21]
 	tbnz x27, #63, #-0x18 (L3)
-	b #-0x44 (L9)
+	b #-0x24 (L7)
 `,
 			afterFinalizeAMD64: `
 L0 (SSA Block: blk0):
@@ -522,19 +500,12 @@ L3 (SSA Block: blk3):
 			afterLoweringARM64: `
 L0 (SSA Block: blk0):
 	mov x128?, x0
-	mov x130?, x2
 L1 (SSA Block: blk1):
-	ldr x134?, [x21]
-	tbnz x134?, #63, L3
-L6 (SSA Block: blk6):
-L4 (SSA Block: blk4):
-	orr w135?, wzr, #0x1
-	cbz w135?, (L5)
-L7 (SSA Block: blk7):
-	b L1
+	ldr x133?, [x21]
+	tbnz x133?, #63, L3
 L5 (SSA Block: blk5):
-	mov x0, x130?
-	ret
+L4 (SSA Block: blk4):
+	b L1
 L3 (SSA Block: blk3):
 	yield x128?
 	b L4
@@ -545,20 +516,12 @@ L0 (SSA Block: blk0):
 	str xzr, [sp, #-0x10]!
 L1 (SSA Block: blk1):
 	ldr x8, [x21]
-	tbnz x8, #63, #0x1c (L3)
-L6 (SSA Block: blk6):
-L4 (SSA Block: blk4):
-	orr w8, wzr, #0x1
-	cbnz w8, #-0xc (L1)
-L7 (SSA Block: blk7):
+	tbz x8, #63, #-0x4 (L1)
 L5 (SSA Block: blk5):
-	mov x0, x2
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
+L4 (SSA Block: blk4):
 L3 (SSA Block: blk3):
 	yield x0
-	b #-0x28 (L4)
+	b #-0x18 (L1)
 `,
 		},
 		{
@@ -567,16 +530,11 @@ L3 (SSA Block: blk3):
 L0 (SSA Block: blk0):
 	mov x128?, x0
 L1 (SSA Block: blk1):
-	ldr x132?, [x21]
-	tbnz x132?, #63, L3
-L6 (SSA Block: blk6):
-L4 (SSA Block: blk4):
-	orr w133?, wzr, #0x1
-	cbz w133?, (L5)
-L7 (SSA Block: blk7):
-	b L1
+	ldr x131?, [x21]
+	tbnz x131?, #63, L3
 L5 (SSA Block: blk5):
-	ret
+L4 (SSA Block: blk4):
+	b L1
 L3 (SSA Block: blk3):
 	yield x128?
 	b L4
@@ -587,19 +545,12 @@ L0 (SSA Block: blk0):
 	str xzr, [sp, #-0x10]!
 L1 (SSA Block: blk1):
 	ldr x8, [x21]
-	tbnz x8, #63, #0x18 (L3)
-L6 (SSA Block: blk6):
-L4 (SSA Block: blk4):
-	orr w8, wzr, #0x1
-	cbnz w8, #-0xc (L1)
-L7 (SSA Block: blk7):
+	tbz x8, #63, #-0x4 (L1)
 L5 (SSA Block: blk5):
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
+L4 (SSA Block: blk4):
 L3 (SSA Block: blk3):
 	yield x0
-	b #-0x24 (L4)
+	b #-0x18 (L1)
 `,
 		},
 		{
