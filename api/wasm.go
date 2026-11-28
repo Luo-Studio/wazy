@@ -617,6 +617,30 @@ type Table interface {
 	// the entry is null, or the table does not hold functions.
 	Function(index uint32) Function
 
+	// SetFunction stores a reference to f at index: f may come from Function,
+	// or be the export of any module instantiated in the same runtime. A nil f
+	// stores null. It returns false when index is out of range, the table
+	// cannot hold any function reference (or null, for a nil f), or f is a host
+	// function or belongs to another runtime.
+	//
+	// The table keeps f's module alive from then on, as it keeps every module
+	// that imports it; see Unpin.
+	//
+	// Like Set, this is a write to state that running guest code reads: call it
+	// only while no call that can reach the table runs.
+	SetFunction(index uint32, f Function) bool
+
+	// Unpin lets the closed module m be freed even though it imported this
+	// table or SetFunction stored one of its functions here, which otherwise
+	// keeps m (its compiled code included) alive as long as the table. It
+	// returns false, and changes nothing, while m is open or an entry still
+	// references one of its functions.
+	//
+	// The caller must know that no call has a frame in m's code, for example
+	// with experimental.GetCallStack: resuming a call inside a module that was
+	// freed crashes the process.
+	Unpin(m Module) bool
+
 	internalapi.WazyOnly
 }
 

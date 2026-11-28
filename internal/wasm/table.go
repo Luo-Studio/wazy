@@ -233,6 +233,48 @@ type TableInstance struct {
 	involvingModuleInstancesMutex sync.RWMutex
 }
 
+// pin makes t keep m alive, once.
+func (t *TableInstance) pin(m *ModuleInstance) {
+	t.involvingModuleInstancesMutex.Lock()
+	defer t.involvingModuleInstancesMutex.Unlock()
+	for i := len(t.involvingModuleInstances) - 1; i >= 0; i-- {
+		if t.involvingModuleInstances[i] == m {
+			return
+		}
+	}
+	t.involvingModuleInstances = append(t.involvingModuleInstances, m)
+}
+
+// Unpin makes t stop keeping the closed module instance m alive, which it does from the moment m imports or
+// exports t, or a function of m is stored in t through the host. It returns false, and changes nothing, while m is
+// open or an entry of t still references m (see ModuleEngine.ReferencesInstance).
+//
+// The caller must also know that no call has a frame in m's code: a call still inside m when m is released can
+// crash the process once the collector frees m. That is also why only a closed m qualifies, since an open one
+// may store its functions in t again.
+func (t *TableInstance) Unpin(m *ModuleInstance) bool {
+	if !m.IsClosed() {
+		return false
+	}
+	for _, ref := range t.References {
+		if ref != 0 && m.Engine.ReferencesInstance(ref) {
+			return false
+		}
+	}
+	t.involvingModuleInstancesMutex.Lock()
+	defer t.involvingModuleInstancesMutex.Unlock()
+	for i, x := range t.involvingModuleInstances {
+		if x == m {
+			last := len(t.involvingModuleInstances) - 1
+			t.involvingModuleInstances[i] = t.involvingModuleInstances[last]
+			t.involvingModuleInstances[last] = nil
+			t.involvingModuleInstances = t.involvingModuleInstances[:last]
+			break
+		}
+	}
+	return true
+}
+
 // ElementInstance represents an element instance in a module.
 //
 // See https://www.w3.org/TR/2022/WD-wasm-core-2-20220419/exec/runtime.html#element-instances

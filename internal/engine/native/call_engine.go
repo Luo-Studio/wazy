@@ -316,6 +316,13 @@ func (c *callEngine) unregisterGC() {
 	}
 }
 
+// Funcref implements wasm.FuncrefSource. NewFunction resolves an import to the callEngine of the module that
+// defines the function, so the memoized record it references lives in the module that runs it.
+func (c *callEngine) Funcref() (wasm.Reference, *wasm.ModuleInstance, *wasm.ModuleInstance) {
+	m := c.parent
+	return m.FunctionInstanceReference(c.indexInModule), m.module, m.module
+}
+
 // Definition implements api.Function.
 func (c *callEngine) Definition() api.FunctionDefinition {
 	return c.parent.module.Source.FunctionDefinition(c.indexInModule)
@@ -577,6 +584,9 @@ func (c *callEngine) callWithStack(ctx context.Context, paramResultStack []uint6
 	snapshotEnabled := expctxkeys.SnapshotterEnabled.Load() && ctx.Value(expctxkeys.EnableSnapshotterKey{}) != nil
 	if snapshotEnabled {
 		ctx = context.WithValue(ctx, expctxkeys.SnapshotterKey{}, c)
+	}
+	if expctxkeys.CallStackEnabled.Load() && ctx.Value(expctxkeys.EnableCallStackKey{}) != nil {
+		ctx = context.WithValue(ctx, expctxkeys.CallStackKey{}, (*callStack)(c))
 	}
 
 	// Cleared by whichever of the two defers below this call takes -- exactly
@@ -1449,4 +1459,31 @@ func (c *callEngine) ScanGCRoots(visit func(uint64)) bool {
 		}
 	}
 	return true
+}
+
+// callStack implements experimental.CallStack for a call parked in a host function.
+type callStack callEngine
+
+// FramesIn implements experimental.CallStack. A call inside a host function has recorded where its wasm stack
+// stood when it left (see stackIterator); those return addresses, plus the one into the frame that called the
+// host function, are the frames.
+func (cs *callStack) FramesIn(mods []api.Module, in []bool) {
+	c := (*callEngine)(cs)
+	code := make([][]byte, len(mods))
+	for i, m := range mods {
+		if mi, ok := m.(*wasm.ModuleInstance); ok {
+			if me, ok := mi.Engine.(*moduleEngine); ok && len(me.parent.executable) > 0 {
+				code[i] = me.parent.executable
+			}
+		}
+	}
+	addrs := []uintptr{uintptr(unsafe.Pointer(c.execCtx.goCallReturnAddress))}
+	addrs = unwindStack(uintptr(unsafe.Pointer(c.execCtx.stackPointerBeforeGoCall)), c.execCtx.framePointerBeforeGoCall, c.stackTop, addrs)
+	for _, a := range addrs {
+		for i, b := range code {
+			if b != nil && checkAddrInBytes(a, b) {
+				in[i] = true
+			}
+		}
+	}
 }

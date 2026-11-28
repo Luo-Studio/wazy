@@ -116,6 +116,9 @@ type moduleEngine struct {
 
 	// parentEngine holds *engine from which this module engine is created from.
 	parentEngine *engine
+
+	// instance is the module instance this engine belongs to; functions lives in its memory.
+	instance *wasm.ModuleInstance
 }
 
 // GetGlobalValue implements the same method as documented on wasm.ModuleEngine.
@@ -208,6 +211,8 @@ type callEngine struct {
 
 	// f is the initial function for this call engine.
 	f *function
+	// holder is the module instance whose memory f points into: f's own, or one that imports it.
+	holder *wasm.ModuleInstance
 
 	// stackiterator for Listeners to walk frames and stack.
 	stackIterator stackIterator
@@ -339,7 +344,7 @@ func (ce *callEngine) callWithUnwind(ctx context.Context, m *wasm.ModuleInstance
 }
 
 func (e *moduleEngine) newCallEngine(compiled *function) *callEngine {
-	ce := &callEngine{f: compiled}
+	ce := &callEngine{f: compiled, holder: e.instance}
 	// Make this callEngine's in-flight slot visible to the memories it can run
 	// against, so a close can tell whether it is mid-call. See wasm.CallSlot.
 	ce.slot = compiled.moduleInstance.CallSlotFor(&ce.ownSlot)
@@ -785,6 +790,7 @@ func (c *compiledFunction) lower() {
 func (e *engine) NewModuleEngine(module *wasm.Module, instance *wasm.ModuleInstance) (wasm.ModuleEngine, error) {
 	me := &moduleEngine{
 		parentEngine: e,
+		instance:     instance,
 		functions:    make([]function, len(module.FunctionSection)+int(module.ImportFunctionCount)),
 	}
 
@@ -1276,6 +1282,24 @@ func (e *moduleEngine) FunctionInstanceReference(funcIndex wasm.Index) wasm.Refe
 	return wasm.Reference(uintptr(unsafe.Pointer(&e.functions[funcIndex])))
 }
 
+// ReferencesInstance implements the same method as documented on wasm.ModuleEngine. A funcref is the address of
+// a function record: the function runs in e's instance, or the record is one of e's (an import).
+func (e *moduleEngine) ReferencesInstance(ref wasm.Reference) bool {
+	if functionFromUintptr(uintptr(ref)).moduleInstance == e.instance {
+		return true
+	}
+	if len(e.functions) == 0 {
+		return false
+	}
+	begin := uintptr(unsafe.Pointer(&e.functions[0]))
+	return uintptr(ref) >= begin && uintptr(ref) < begin+uintptr(len(e.functions))*unsafe.Sizeof(function{})
+}
+
+// Funcref implements wasm.FuncrefSource.
+func (ce *callEngine) Funcref() (wasm.Reference, *wasm.ModuleInstance, *wasm.ModuleInstance) {
+	return wasm.Reference(uintptr(unsafe.Pointer(ce.f))), ce.holder, ce.f.moduleInstance
+}
+
 // NewFunction implements the same method as documented on wasm.ModuleEngine.
 func (e *moduleEngine) NewFunction(index wasm.Index) (ce api.Function) {
 	// Note: The input parameters are pre-validated, so a compiled function is only absent on close. Updates to
@@ -1382,6 +1406,9 @@ func (ce *callEngine) call(ctx context.Context, params, results []uint64) (_ []u
 
 	if expctxkeys.SnapshotterEnabled.Load() && ctx.Value(expctxkeys.EnableSnapshotterKey{}) != nil {
 		ctx = context.WithValue(ctx, expctxkeys.SnapshotterKey{}, ce)
+	}
+	if expctxkeys.CallStackEnabled.Load() && ctx.Value(expctxkeys.EnableCallStackKey{}) != nil {
+		ctx = context.WithValue(ctx, expctxkeys.CallStackKey{}, (*callStack)(ce))
 	}
 
 	// A handle with no slices of its own takes pooled ones for this call. A call that finds some is either one
@@ -6282,5 +6309,21 @@ func (ce *callEngine) execGC(ctx context.Context, caller *wasm.ModuleInstance, o
 	case wasm.GCRefEq:
 		b := ce.popValue()
 		ce.pushValue(wasm.RunGC(m, mode, ce.popValue(), b, 0, 0, 0, nil))
+	}
+}
+
+// callStack implements experimental.CallStack.
+type callStack callEngine
+
+// FramesIn implements experimental.CallStack. Each frame names its function, so the match is by instance or,
+// for instances of one compiled module, by the code they share.
+func (cs *callStack) FramesIn(mods []api.Module, in []bool) {
+	for _, fr := range cs.frames {
+		fm := fr.f.moduleInstance
+		for i, m := range mods {
+			if mi, ok := m.(*wasm.ModuleInstance); ok && (mi == fm || mi.Source == fm.Source) {
+				in[i] = true
+			}
+		}
 	}
 }
