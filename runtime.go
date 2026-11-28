@@ -256,6 +256,7 @@ func (r *runtime) CompileModule(ctx context.Context, binary []byte) (CompiledMod
 	if err != nil {
 		return nil, err
 	}
+	internal.NoCompilationCache = ctx.Value(expctxkeys.NoCompilationCacheKey{}) != nil
 
 	// The module ID is a hash over the raw binary plus the compile-affecting
 	// flags (listener presence per function). Computing it

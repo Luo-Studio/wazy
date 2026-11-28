@@ -134,7 +134,7 @@ func (e *engine) getCompiledModuleFromMemory(module *wasm.Module, increaseRefCou
 }
 
 func (e *engine) addCompiledModuleToCache(module *wasm.Module, cm *compiledModule) (err error) {
-	if e.fileCache == nil || module.IsHostModule || filecache.ReadOnly(e.fileCache) {
+	if e.fileCache == nil || module.IsHostModule || module.NoCompilationCache || filecache.ReadOnly(e.fileCache) {
 		return
 	}
 	err = e.fileCache.Add(fileCacheKey(module), serializeCompiledModule(e.wazyVersion, cm))
@@ -142,7 +142,7 @@ func (e *engine) addCompiledModuleToCache(module *wasm.Module, cm *compiledModul
 }
 
 func (e *engine) getCompiledModuleFromCache(module *wasm.Module) (cm *compiledModule, hit bool, err error) {
-	if e.fileCache == nil || module.IsHostModule {
+	if e.fileCache == nil || module.IsHostModule || module.NoCompilationCache {
 		return
 	}
 
