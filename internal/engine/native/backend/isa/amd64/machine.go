@@ -444,24 +444,34 @@ func (m *machine) LowerSingleBranch(b *ssa.Instruction) {
 	}
 }
 
-func (m *machine) addJmpTableTarget(targets ssa.Values) (index int) {
+// newJmpTable takes the next slot of m.jmpTableTargets and returns its index
+// and its empty label slice, with room for n labels, which the caller fills
+// and stores back.
+func (m *machine) newJmpTable(n int) (index int, labels []uint32) {
 	if m.jmpTableTargetsNext == len(m.jmpTableTargets) {
-		m.jmpTableTargets = append(m.jmpTableTargets, make([]uint32, 0, len(targets.View())))
+		m.jmpTableTargets = append(m.jmpTableTargets, make([]uint32, 0, n))
 	}
-
 	index = m.jmpTableTargetsNext
 	m.jmpTableTargetsNext++
-	m.jmpTableTargets[index] = m.jmpTableTargets[index][:0]
+	return index, m.jmpTableTargets[index][:0]
+}
+
+func (m *machine) addJmpTableTarget(targets ssa.Values) (index int) {
+	index, labels := m.newJmpTable(len(targets.View()))
 	for _, targetBlockID := range targets.View() {
 		target := m.c.SSABuilder().BasicBlock(ssa.BasicBlockID(targetBlockID))
-		m.jmpTableTargets[index] = append(m.jmpTableTargets[index], uint32(ssaBlockLabel(target)))
+		labels = append(labels, uint32(ssaBlockLabel(target)))
 	}
+	m.jmpTableTargets[index] = labels
 	return
 }
 
 var condBranchMatches = [...]ssa.Opcode{ssa.OpcodeIcmp, ssa.OpcodeFcmp}
 
 func (m *machine) lowerBrTable(index ssa.Value, targets ssa.Values) {
+	if m.lowerBrTableDirect(index, targets) {
+		return
+	}
 	_v := m.getOperand_Reg(m.c.ValueDefinition(index))
 	v := m.copyToTmp(_v.reg())
 
@@ -470,7 +480,7 @@ func (m *machine) lowerBrTable(index ssa.Value, targets ssa.Values) {
 	if c, ok := m.knownMax(index); ok && c <= uint64(targetCount-1) {
 		// The index is an AND with a constant that is a valid table index, so
 		// the whole register is already in range: no clamp.
-		m.lowerJmpTable(v, targets, targetCount)
+		m.lowerJmpTable(v, m.addJmpTableTarget(targets), targetCount)
 		return
 	}
 
@@ -484,12 +494,71 @@ func (m *machine) lowerBrTable(index ssa.Value, targets ssa.Values) {
 	cmov := m.allocateInstr().asCmove(condNB, newOperandReg(maxIndex), v, false)
 	m.insert(cmov)
 
-	m.lowerJmpTable(v, targets, targetCount)
+	labels := m.addJmpTableTarget(targets)
+	m.lowerJmpTable(v, labels, targetCount)
 }
 
-// lowerJmpTable jumps through a jump table of targets with the in-range
-// index v (every bit of the 64-bit register counts).
-func (m *machine) lowerJmpTable(v regalloc.VReg, targets ssa.Values, targetCount int) {
+// maxDirectJmpTable is the most entries lowerBrTableDirect gives a jump table
+// (8 bytes each).
+const maxDirectJmpTable = 256
+
+var brTableIndexAdjust = [...]ssa.Opcode{ssa.OpcodeIsub, ssa.OpcodeIadd}
+
+// lowerBrTableDirect lowers a br_table whose index is y, y-k or y+k, for a
+// constant k and a value y whose whole register is known to hold less than
+// maxDirectJmpTable (see knownMax), as a jump through a table that has one
+// entry for every value y can take: entry y is the target of index y-k, the
+// default target where that is out of range. This needs no index arithmetic
+// and no clamp, which matters for an interpreter's dispatch ("br_table (op &
+// 255) - 1"), where they sit between loading the op and jumping on it.
+//
+// It reports false, having emitted nothing, when the index is not of this
+// shape.
+func (m *machine) lowerBrTableDirect(index ssa.Value, targets ssa.Values) bool {
+	y, k := index, uint32(0)
+	def := m.c.ValueDefinition(index)
+	var adjust *ssa.Instruction
+	if op := m.c.MatchInstrOneOf(def, brTableIndexAdjust[:]); op != ssa.OpcodeInvalid && index.Type() == ssa.TypeI32 {
+		a, b := def.Instr.Arg2()
+		if c := m.c.SSABuilder().InstructionOfValue(b); c != nil && c.Opcode() == ssa.OpcodeIconst {
+			k = uint32(c.ConstantVal())
+			if op == ssa.OpcodeIadd {
+				k = -k // y + c is y - (-c) modulo 2^32.
+			}
+			y, adjust = a, def.Instr
+		}
+	}
+	max, ok := m.knownMax(y)
+	if !ok || max >= maxDirectJmpTable {
+		return false
+	}
+	// From here on nothing fails. The register holds y itself, at most max
+	// in all 64 bits, and the jump only reads it.
+	yOp := m.getOperand_Reg(m.c.ValueDefinition(y))
+	v := yOp.reg()
+	if adjust != nil {
+		adjust.MarkLowered()
+	}
+	view := targets.View()
+	last := uint32(len(view) - 1) // the default target
+	table, labels := m.newJmpTable(int(max) + 1)
+	for yv := uint32(0); yv <= uint32(max); yv++ {
+		i := yv - k // modulo 2^32, as the i32 subtraction is
+		if i > last {
+			i = last
+		}
+		target := m.c.SSABuilder().BasicBlock(ssa.BasicBlockID(view[i]))
+		labels = append(labels, uint32(ssaBlockLabel(target)))
+	}
+	m.jmpTableTargets[table] = labels
+	m.lowerJmpTable(v, table, len(labels))
+	return true
+}
+
+// lowerJmpTable jumps through jump table tableIndex of m.jmpTableTargets,
+// which has entryCount entries, with the in-range index v (every bit of the
+// 64-bit register counts).
+func (m *machine) lowerJmpTable(v regalloc.VReg, tableIndex, entryCount int) {
 	// Load the address of the jump table into the addr.
 	addr := m.c.AllocateVReg(ssa.TypeI64)
 	leaJmpTableAddr := m.allocateInstr()
@@ -510,8 +579,7 @@ func (m *machine) lowerJmpTable(v regalloc.VReg, targets ssa.Values, targetCount
 	leaJmpTableAddr.asLEA(newOperandLabel(jmpTableBeginLabel), addr, true)
 
 	jmpTable := m.allocateInstr()
-	targetSliceIndex := m.addJmpTableTarget(targets)
-	jmpTable.asJmpTableSequence(targetSliceIndex, targetCount)
+	jmpTable.asJmpTableSequence(tableIndex, entryCount)
 	m.insert(jmpTable)
 }
 
@@ -542,6 +610,9 @@ func (m *machine) knownMax(v ssa.Value) (uint64, bool) {
 				return c, true
 			}
 		}
+	case ssa.OpcodeUload8:
+		// lowerExtLoad: a movzx from the byte into the whole register.
+		return math.MaxUint8, true
 	}
 	return 0, false
 }
@@ -2146,6 +2217,22 @@ func (m *machine) lowerAluRmiROp(si *ssa.Instruction, op aluRmiROpcode) {
 		}
 	}
 	rn := m.getOperand_Reg(xDef)
+	if op == aluRmiROpcodeAnd && yDef.IsFromInstr() && yDef.Instr.Constant() {
+		// x & 0xff and x & 0xffff are zero extensions of x's low byte or word:
+		// one movzx from x's register into rd, where the AND needs a copy of x
+		// first whenever x is used again. The 32-bit form clears bits 63:32 of
+		// rd, so the result is right for an i64 too, and knownMax's bound holds.
+		// x is always taken from a register: a narrower load folded in here
+		// could miss a fault the full-width load takes.
+		switch yDef.Instr.ConstantVal() {
+		case math.MaxUint8:
+			m.insert(m.allocateInstr().asMovzxRmR(extModeBL, rn, rd))
+			return
+		case math.MaxUint16:
+			m.insert(m.allocateInstr().asMovzxRmR(extModeWL, rn, rd))
+			return
+		}
+	}
 	rm := m.getOperand_Mem_Imm32_Reg(yDef)
 
 	// An add is what LEA computes, and LEA is three-operand: it reads rn and rm and
