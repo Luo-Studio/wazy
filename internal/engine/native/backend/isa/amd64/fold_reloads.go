@@ -26,6 +26,83 @@ func (m *machine) foldReloads() {
 	}
 }
 
+// dropDeadReloads removes each reload from a spill slot into a register that every path from there
+// overwrites before reading. Register allocation makes them where blocks meet: every edge into a block
+// has to leave the registers as the block's first predecessor left them, so an edge reloads a value into
+// its register even when the block goes on to use that register for something else first. On a loop's
+// back edge that is a load on every iteration: an interpreter's dispatch block starts with the registers
+// its temporaries will take holding values only some handlers read, and without this each handler
+// reloads them on its way back.
+//
+// A reload reads a slot of this function's own frame, so removing one has no effect but on its register.
+func (m *machine) dropDeadReloads() {
+	for cur := m.rootInstr; cur != nil; cur = cur.next {
+		if _, ok := reloadWidth(cur); !ok || cur.prev == nil || cur.next == nil {
+			continue
+		}
+		budget := deadReloadBudget
+		if !m.deadOnEveryPath(cur.next, cur.op2.reg().RealReg(), &budget, 2) {
+			continue
+		}
+		cur.prev.next, cur.next.prev = cur.next, cur.prev
+	}
+}
+
+// deadReloadBudget is how many instructions deadOnEveryPath looks at for one register, over all the
+// paths it follows.
+const deadReloadBudget = 40
+
+// deadOnEveryPath reports whether every path from cur overwrites r before anything reads it. It goes
+// through labels, follows jumps to labels, and takes both sides of up to branches conditional jumps in
+// a row; budget bounds the instructions it looks at, which also ends a walk around a loop. Like
+// deadAfter it trusts only instructions whose Uses and Defs name every register they touch, plus the
+// preemption check and its slow path, which preserve every register (see yield), and answers false at
+// anything else: a call, a return, a jump through a register, an exit.
+func (m *machine) deadOnEveryPath(cur *instruction, r regalloc.RealReg, budget *int, branches int) bool {
+	for ; cur != nil; cur = cur.next {
+		if *budget--; *budget < 0 {
+			return false
+		}
+		switch cur.kind {
+		case nop0:
+			continue
+		case jmp, jmpIf:
+			if cur.op1.kind != operandKindLabel {
+				return false
+			}
+			pos := m.labelPositionPool.Get(int(cur.op1.label()))
+			if pos == nil || pos.begin == nil || pos.begin.kind != nop0 {
+				return false
+			}
+			if cur.kind == jmp {
+				cur = pos.begin // a nop0: the loop moves on to what follows the label
+				continue
+			}
+			if branches == 0 || !m.deadOnEveryPath(pos.begin, r, budget, branches-1) {
+				return false
+			}
+			continue // the path that does not take the jump
+		case preemptCheck, yield:
+			// Their Uses name the one register each reads; neither writes one.
+		default:
+			if !explicitOperands(cur.kind) {
+				return false
+			}
+		}
+		for _, u := range cur.Uses(&m.foldRegs) {
+			if u.RealReg() == r {
+				return false
+			}
+		}
+		for _, d := range cur.Defs(&m.foldRegs) {
+			if d.RealReg() == r {
+				return overwrites(cur)
+			}
+		}
+	}
+	return false
+}
+
 // reloadWidth reports whether instr loads a scalar from the stack into a register, and how many bytes.
 func reloadWidth(instr *instruction) (byte, bool) {
 	if instr.op1.kind != operandKindMem {
