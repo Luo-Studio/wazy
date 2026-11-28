@@ -2560,7 +2560,7 @@ func (m *machine) reloadYieldContexts() {
 
 func (m *machine) lowerCall(si *ssa.Instruction) {
 	isDirectCall := si.Opcode() == ssa.OpcodeCall
-	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall, false)
+	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize, _ := m.prepareCall(si, isDirectCall, false)
 
 	if isMemmove {
 		// Go's memmove *might* use all xmm0-xmm15, so we need to release them.
@@ -2613,23 +2613,31 @@ func (m *machine) lowerCall(si *ssa.Instruction) {
 }
 
 // prepareCall moves the arguments of the call si to where the callee takes them. tail says that si is
-// a tail call: one whose arguments and results are all in registers becomes a jump (lowerTailCall),
-// which needs no stack of this frame's own. See canSkipStackBoundsCheck.
-func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall, tail bool) (ssa.Value, ssa.FuncRef, bool, *backend.FunctionABI, int64) {
-	var indirectCalleePtr ssa.Value
-	var directCallee ssa.FuncRef
+// a tail call, and jump is returned for the one that lowerTailCall makes as a jump, which needs no
+// stack of this frame's own (see canSkipStackBoundsCheck): its arguments and results are all in
+// registers, and, when it is an indirect one, r11 is not among them. r11 is the last register an
+// integer argument goes in, and it is also where an indirect tail call keeps the callee's address
+// over the epilogue: a callee that takes nine integer arguments in registers, the two contexts
+// counted, would get that address for its last one. Any other tail call is made as a call that the
+// function then returns from.
+func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall, tail bool) (indirectCalleePtr ssa.Value, directCallee ssa.FuncRef, isMemmove bool, calleeABI *backend.FunctionABI, stackSlotSize int64, jump bool) {
 	var sigID ssa.SignatureID
 	var args []ssa.Value
-	var isMemmove bool
 	if isDirectCall {
 		directCallee, sigID, args = si.CallData()
 	} else {
 		indirectCalleePtr, sigID, args, isMemmove = si.CallIndirectData()
 	}
-	calleeABI := m.c.GetFunctionABI(m.c.SSABuilder().ResolveSignature(sigID))
+	calleeABI = m.c.GetFunctionABI(m.c.SSABuilder().ResolveSignature(sigID))
 
-	stackSlotSize := int64(calleeABI.AlignedArgResultStackSlotSize())
-	if jump := tail && stackSlotSize == 0; !jump && m.maxRequiredStackSizeForCalls < stackSlotSize+16 {
+	stackSlotSize = int64(calleeABI.AlignedArgResultStackSlotSize())
+	jump = tail && stackSlotSize == 0
+	if jump && !isDirectCall {
+		if ints, _, _, _, _ := backend.ABIInfoFromUint64(calleeABI.ABIInfoAsUint64()); int(ints) == len(intArgResultRegs) {
+			jump = false
+		}
+	}
+	if !jump && m.maxRequiredStackSizeForCalls < stackSlotSize+16 {
 		m.maxRequiredStackSizeForCalls = stackSlotSize + 16 // 16 == return address + RBP.
 	}
 
@@ -2641,7 +2649,7 @@ func (m *machine) prepareCall(si *ssa.Instruction, isDirectCall, tail bool) (ssa
 		def := m.c.ValueDefinition(arg)
 		m.callerGenVRegToFunctionArg(calleeABI, i, reg, def, stackSlotSize)
 	}
-	return indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize
+	return indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize, jump
 }
 
 func (m *machine) insertReturns(si *ssa.Instruction, calleeABI *backend.FunctionABI, stackSlotSize int64) {
@@ -2660,18 +2668,16 @@ func (m *machine) insertReturns(si *ssa.Instruction, calleeABI *backend.Function
 
 func (m *machine) lowerTailCall(si *ssa.Instruction) {
 	isDirectCall := si.Opcode() == ssa.OpcodeTailCallReturnCall
-	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize := m.prepareCall(si, isDirectCall, true)
+	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize, jump := m.prepareCall(si, isDirectCall, true)
 	if isMemmove {
 		panic("memmove not supported in tail calls")
 	}
 
-	isAllRegs := stackSlotSize == 0
-
 	switch {
-	case isDirectCall && isAllRegs:
+	case isDirectCall && jump:
 		call := m.allocateInstr().asTailCallReturnCall(directCallee, calleeABI)
 		m.insert(call)
-	case !isDirectCall && isAllRegs:
+	case !isDirectCall && jump:
 		// In a tail call we insert the epilogue before the jump instruction,
 		// so an arbitrary register might be overwritten while restoring the stack.
 		// So, as compared to a regular indirect call, we ensure the pointer is stored
@@ -2682,10 +2688,10 @@ func (m *machine) lowerTailCall(si *ssa.Instruction) {
 		m.InsertMove(tmpJmp, ptrOp.reg(), ssa.TypeI64)
 		callInd := m.allocateInstr().asTailCallReturnCallIndirect(newOperandReg(tmpJmp), calleeABI)
 		m.insert(callInd)
-	case isDirectCall && !isAllRegs:
+	case isDirectCall:
 		call := m.allocateInstr().asCall(directCallee, calleeABI)
 		m.insert(call)
-	case !isDirectCall && !isAllRegs:
+	default:
 		ptrOp := m.getOperand_Mem_Reg(m.c.ValueDefinition(indirectCalleePtr))
 		callInd := m.allocateInstr().asCallIndirect(ptrOp, calleeABI)
 		m.insert(callInd)
