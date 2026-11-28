@@ -2560,6 +2560,7 @@ func (m *machine) reloadYieldContexts() {
 
 func (m *machine) lowerCall(si *ssa.Instruction) {
 	isDirectCall := si.Opcode() == ssa.OpcodeCall
+	calleeInR11 := !isDirectCall && m.moveIndirectCalleeToR11(si)
 	indirectCalleePtr, directCallee, isMemmove, calleeABI, stackSlotSize, _ := m.prepareCall(si, isDirectCall, false)
 
 	if isMemmove {
@@ -2596,7 +2597,12 @@ func (m *machine) lowerCall(si *ssa.Instruction) {
 		call.b1 = si.InlinedCall()
 		m.insert(call)
 	} else {
-		ptrOp := m.getOperand_Mem_Reg(m.c.ValueDefinition(indirectCalleePtr))
+		var ptrOp operand
+		if calleeInR11 {
+			ptrOp = newOperandReg(r11VReg)
+		} else {
+			ptrOp = m.getOperand_Mem_Reg(m.c.ValueDefinition(indirectCalleePtr))
+		}
 		callInd := m.allocateInstr().asCallIndirect(ptrOp, calleeABI)
 		callInd.mayThrow = si.MayThrow()
 		m.insert(callInd)
@@ -2610,6 +2616,35 @@ func (m *machine) lowerCall(si *ssa.Instruction) {
 	}
 
 	m.insertReturns(si, calleeABI, stackSlotSize)
+}
+
+// moveIndirectCalleeToR11 moves the address that the indirect call si calls into r11, ahead of the
+// moves of the arguments, and reports whether it did: the call is then made through r11.
+//
+// The address is a value like any other until the call, and the registers the arguments go in are
+// most of the registers there are: where the allocator had put the address in one of them, the
+// argument's move pushed it out to the stack, and the call read it back, a store and a load on the
+// way to a third of the indirect calls of a large module. r11 is the last register an integer argument
+// goes in, so it is free unless the callee takes nine of them.
+//
+// It reports false, and does nothing, for a call that reads the address from memory itself, for one
+// that passes an argument in r11, and for the calls of Go's memmove and memclr.
+func (m *machine) moveIndirectCalleeToR11(si *ssa.Instruction) bool {
+	ptr, sigID, _, isMemmove := si.CallIndirectData()
+	if isMemmove {
+		return false
+	}
+	abi := m.c.GetFunctionABI(m.c.SSABuilder().ResolveSignature(sigID))
+	if ints, _, _, _, _ := backend.ABIInfoFromUint64(abi.ABIInfoAsUint64()); int(ints) == len(intArgResultRegs) {
+		return false
+	}
+	def := m.c.ValueDefinition(ptr)
+	if def.IsFromInstr() && m.c.MatchInstr(def, ssa.OpcodeLoad) {
+		return false
+	}
+	callee := m.getOperand_Reg(def)
+	m.InsertMove(r11VReg, callee.reg(), ssa.TypeI64)
+	return true
 }
 
 // prepareCall moves the arguments of the call si to where the callee takes them. tail says that si is

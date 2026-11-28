@@ -66,3 +66,44 @@ func TestStackCheckOfTailCalls(t *testing.T) {
 		})
 	}
 }
+
+// TestIndirectCallThroughR11 pins which register an indirect call calls through: r11, which the address
+// is moved to before the arguments are, unless the callee takes an argument there.
+func TestIndirectCallThroughR11(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip()
+	}
+	features := api.CoreFeaturesV2 | api.CoreFeatureTailCall
+	for _, tc := range []struct {
+		name, file string
+		index      wasm.Index
+		r11        bool
+	}{
+		{name: "four parameters", file: "tail_chain_kernel.wasm", index: 1, r11: true},
+		{name: "seven integer parameters: the last is in r11", file: "tail_call_r11.wasm", index: 13},
+		{name: "eight integer parameters: the seventh is in r11", file: "tail_call_r11.wasm", index: 14},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, err := os.ReadFile("../../../../testdata/" + tc.file)
+			require.NoError(t, err)
+			m, err := binary.DecodeModule(bin, features, 4, false, 0, false, false)
+			require.NoError(t, err)
+			require.NoError(t, m.Validate(features))
+			ssab := ssa.NewBuilder()
+			offset := nativeapi.NewModuleContextOffsetData(m, false)
+			fc := frontend.NewFrontendCompiler(m, ssab, &offset, false, false)
+			be := backend.NewCompiler(context.Background(), newMachine(), ssab)
+			code := &m.CodeSection[tc.index]
+			typeIndex := m.FunctionSection[tc.index]
+			fc.Init(tc.index, typeIndex, &m.TypeSection[typeIndex], code.LocalTypes, code.Body, false, 0)
+			fc.LowerToSSA()
+			ssab.RunPasses()
+			be.Lower()
+			be.RegAlloc()
+			require.NoError(t, be.Finalize(context.Background()))
+			text := be.Format()
+			require.Equal(t, 1, strings.Count(text, "callq *%"), text)
+			require.Equal(t, tc.r11, strings.Contains(text, "callq *%r11\n"), text)
+		})
+	}
+}
