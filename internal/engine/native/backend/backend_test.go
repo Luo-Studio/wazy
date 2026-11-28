@@ -343,35 +343,21 @@ L8:
 L0 (SSA Block: blk0):
 	pushq %rbp
 	movq %rsp, %rbp
-	pushq %rdx
 	xor %rcx, %rcx
 L1 (SSA Block: blk1):
 	testl $4095, %ecx
-	jz L8
-L9:
+	jz L6
+L7:
 L4 (SSA Block: blk4):
 	lea 1(%rcx), %ecx
-	movl $1, %edx
-	testl %edx, %edx
-	jnz L1
-	popq %rdx
-	movq %rbp, %rsp
-	popq %rbp
-	ret
-L6 (SSA Block: blk6):
 	jmp L1
-L5 (SSA Block: blk5):
-	popq %rdx
-	movq %rbp, %rsp
-	popq %rbp
-	ret
 L3 (SSA Block: blk3):
 	yield *88(%rax)
 	jmp L1
-L8:
+L6:
 	testb $0x80, 7(%r13)
 	jnz L3
-	jmp L9
+	jmp L7
 `,
 		},
 		{

@@ -492,6 +492,14 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		x := state.pop()
+		if k, ok := c.intConst(x); ok {
+			var bit uint32
+			if k == 0 {
+				bit = 1
+			}
+			state.push(builder.AllocateInstruction().AsIconst32(bit).Insert(builder).Return())
+			break
+		}
 		zero := builder.AllocateInstruction()
 		if op == wasm.OpcodeI32Eqz {
 			zero.AsIconst32(0)
@@ -1230,6 +1238,10 @@ func (c *Compiler) lowerCurrentOpcode() {
 			break
 		}
 		x := state.pop()
+		if k, ok := c.intConst(x); ok {
+			state.push(builder.AllocateInstruction().AsIconst32(uint32(k)).Insert(builder).Return())
+			break
+		}
 		wrap := builder.AllocateInstruction().AsIreduce(x, ssa.TypeI32).Insert(builder).Return()
 		state.push(wrap)
 	case wasm.OpcodeGlobalGet:
@@ -1285,6 +1297,14 @@ func (c *Compiler) lowerCurrentOpcode() {
 		v2 := state.pop()
 		v1 := state.pop()
 
+		if k, ok := c.intConst(cond); ok {
+			if k != 0 {
+				state.push(v1)
+			} else {
+				state.push(v2)
+			}
+			break
+		}
 		if sl, ok := c.sinkSelect(cond, v1, v2); ok {
 			state.push(sl)
 			break
@@ -1794,6 +1814,19 @@ func (c *Compiler) lowerCurrentOpcode() {
 		}
 
 		v := state.pop()
+		if k, ok := c.intConst(v); ok {
+			// A branch on a constant is no branch, or the branch br is.
+			if k != 0 {
+				targetBlk, argNum := state.brTargetArgNumFor(labelIndex)
+				if c.branchChecks(labelIndex) {
+					c.emitBranchPreemptCheck(targetBlk, argNum)
+				} else {
+					c.insertJumpToBlock(c.nPeekDup(argNum), targetBlk)
+				}
+				state.unreachable = true
+			}
+			break
+		}
 		if brIfMerge && !hinted {
 			if cond, l, ok := c.mergeBrIfOverBlockEnd(v, labelIndex); ok {
 				v, labelIndex = cond, l
@@ -6259,6 +6292,10 @@ func (c *Compiler) getMemoryLenValue(memIndex wasm.Index, forceReload bool) ssa.
 func (c *Compiler) insertIcmp(cond ssa.IntegerCmpCond) {
 	state, builder := c.state(), c.ssaBuilder
 	y, x := state.pop(), state.pop()
+	if k, ok := c.foldIcmp(x, y, cond); ok {
+		state.push(k)
+		return
+	}
 	cmp := builder.AllocateInstruction()
 	cmp.AsIcmp(x, y, cond)
 	builder.InsertInstruction(cmp)
@@ -6749,6 +6786,10 @@ func (c *Compiler) insertIntegerExtend(signed bool, from, to byte) {
 	state := c.state()
 	builder := c.ssaBuilder
 	v := state.pop()
+	if k, ok := c.foldExtend(v, signed, from, to); ok {
+		state.push(k)
+		return
+	}
 	extend := builder.AllocateInstruction()
 	if signed {
 		extend.AsSExtend(v, from, to)

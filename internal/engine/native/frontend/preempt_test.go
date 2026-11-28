@@ -316,8 +316,11 @@ func TestPreemptCheckDispatch(t *testing.T) {
 			wasm.OpcodeLocalGet, 0, wasm.OpcodeI32Const, 1, wasm.OpcodeI32Xor, wasm.OpcodeLocalSet, 0, wasm.OpcodeBr, 0,
 		), kept: 1},
 		{name: "a conditional jump back", body: dispatch(nil,
-			wasm.OpcodeI32Const, 0, wasm.OpcodeLocalSet, 0, wasm.OpcodeLocalGet, 0, wasm.OpcodeBrIf, 0,
+			wasm.OpcodeLocalGet, 0, wasm.OpcodeI32Eqz, wasm.OpcodeI32Const, 0, wasm.OpcodeLocalSet, 0, wasm.OpcodeBrIf, 0,
 		), kept: 1},
+		{name: "a conditional jump back never taken", body: dispatch(nil,
+			wasm.OpcodeI32Const, 0, wasm.OpcodeLocalSet, 0, wasm.OpcodeLocalGet, 0, wasm.OpcodeBrIf, 0,
+		)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &wasm.Module{

@@ -120,3 +120,80 @@ func (c *Compiler) foldIntBinary(op wasm.Opcode, x, y ssa.Value) (ssa.Value, boo
 	}
 	return b.AllocateInstruction().AsIconst32(r32).Insert(b).Return(), true
 }
+
+// intConst returns the constant v is, when an Iconst defines it: an i32's in the low 32 bits, the rest zero.
+func (c *Compiler) intConst(v ssa.Value) (uint64, bool) {
+	instr := c.ssaBuilder.InstructionOfValue(v)
+	if instr == nil || instr.Opcode() != ssa.OpcodeIconst {
+		return 0, false
+	}
+	if v.Type() == ssa.TypeI64 {
+		return instr.ConstantVal(), true
+	}
+	return uint64(uint32(instr.ConstantVal())), true
+}
+
+// foldIcmp returns the constant 1 or 0 that comparing the constants x and y by cond gives.
+func (c *Compiler) foldIcmp(x, y ssa.Value, cond ssa.IntegerCmpCond) (ssa.Value, bool) {
+	p, ok := c.intConst(x)
+	if !ok {
+		return ssa.ValueInvalid, false
+	}
+	q, ok := c.intConst(y)
+	if !ok {
+		return ssa.ValueInvalid, false
+	}
+	// As signed numbers: intConst leaves the high half of an i32 zero.
+	sp, sq := int64(p), int64(q)
+	if x.Type() != ssa.TypeI64 {
+		sp, sq = int64(int32(p)), int64(int32(q))
+	}
+	var r bool
+	switch cond {
+	case ssa.IntegerCmpCondEqual:
+		r = p == q
+	case ssa.IntegerCmpCondNotEqual:
+		r = p != q
+	case ssa.IntegerCmpCondSignedLessThan:
+		r = sp < sq
+	case ssa.IntegerCmpCondSignedGreaterThanOrEqual:
+		r = sp >= sq
+	case ssa.IntegerCmpCondSignedGreaterThan:
+		r = sp > sq
+	case ssa.IntegerCmpCondSignedLessThanOrEqual:
+		r = sp <= sq
+	case ssa.IntegerCmpCondUnsignedLessThan:
+		r = p < q
+	case ssa.IntegerCmpCondUnsignedGreaterThanOrEqual:
+		r = p >= q
+	case ssa.IntegerCmpCondUnsignedGreaterThan:
+		r = p > q
+	case ssa.IntegerCmpCondUnsignedLessThanOrEqual:
+		r = p <= q
+	default:
+		return ssa.ValueInvalid, false
+	}
+	var bit uint32
+	if r {
+		bit = 1
+	}
+	b := c.ssaBuilder
+	return b.AllocateInstruction().AsIconst32(bit).Insert(b).Return(), true
+}
+
+// foldExtend returns the constant that extending the low from bits of the constant x to to bits gives.
+func (c *Compiler) foldExtend(x ssa.Value, signed bool, from, to byte) (ssa.Value, bool) {
+	p, ok := c.intConst(x)
+	if !ok {
+		return ssa.ValueInvalid, false
+	}
+	p &= 1<<from - 1
+	if signed && p>>(from-1) != 0 {
+		p |= ^uint64(0) << from
+	}
+	b := c.ssaBuilder
+	if to == 64 {
+		return b.AllocateInstruction().AsIconst64(p).Insert(b).Return(), true
+	}
+	return b.AllocateInstruction().AsIconst32(uint32(p)).Insert(b).Return(), true
+}

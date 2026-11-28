@@ -230,14 +230,9 @@ blk1: () <-- (blk0)
 			exp: `
 blk0: (v0:i64, v1:i64)
 	v2:i32 = Iconst_32 0x0
-	Brnz v2, blk1
-	Jump blk2
-
-blk1: () <-- (blk0)
-	Jump blk_ret
-
-blk2: () <-- (blk0)
 	Exit v0, unreachable
+
+blk1: ()
 `,
 		},
 		{
@@ -262,11 +257,7 @@ blk4: () <-- (blk1)
 	v5:i32 = Iconst_32 0x1
 	v6:i32 = Iadd v4, v5
 	v7:i32 = Iconst_32 0x1
-	Brnz v7, blk1, v6
-	Jump blk5
-
-blk5: () <-- (blk4)
-	Jump blk_ret
+	Jump blk1, v6
 `,
 		},
 		{
@@ -364,34 +355,22 @@ blk3: () <-- (blk1)
 
 blk4: () <-- (blk1,blk3)
 	v3:i32 = Iconst_32 0x1
-	Brnz v3, blk1
-	Jump blk5
-
-blk5: () <-- (blk4)
-	Return
+	Jump blk1
 `,
 			expAfterPasses: `
 blk0: (v0:i64, v1:i64)
 	Jump fallthrough
 
-blk1: () <-- (blk0,blk7)
+blk1: () <-- (blk0,blk4)
 	v2:i32 = PreemptRequested
 	Brnz v2, blk3
 	Jump fallthrough
 
-blk6: () <-- (blk1)
+blk5: () <-- (blk1)
 	Jump fallthrough
 
-blk4: () <-- (blk6,blk3)
-	v3:i32 = Iconst_32 0x1
-	Brz v3, blk5
-	Jump fallthrough
-
-blk7: () <-- (blk4)
+blk4: () <-- (blk5,blk3)
 	Jump blk1
-
-blk5: () <-- (blk4)
-	Return
 
 blk3: () <-- (blk1)
 	Yield v0
@@ -981,34 +960,22 @@ blk3: () <-- (blk1)
 
 blk4: () <-- (blk1,blk3)
 	v8:i32 = Iconst_32 0x1
-	Brnz v8, blk1, v4, v5
-	Jump blk5
-
-blk5: () <-- (blk4)
-	Jump blk_ret, v4
+	Jump blk1, v4, v5
 `,
 			expAfterPasses: `
 blk0: (v0:i64, v1:i64, v2:i32, v3:i32)
 	Jump fallthrough
 
-blk1: () <-- (blk0,blk7)
+blk1: () <-- (blk0,blk4)
 	v7:i32 = PreemptRequested
 	Brnz v7, blk3
 	Jump fallthrough
 
-blk6: () <-- (blk1)
+blk5: () <-- (blk1)
 	Jump fallthrough
 
-blk4: () <-- (blk6,blk3)
-	v8:i32 = Iconst_32 0x1
-	Brz v8, blk5
-	Jump fallthrough
-
-blk7: () <-- (blk4)
+blk4: () <-- (blk5,blk3)
 	Jump blk1
-
-blk5: () <-- (blk4)
-	Jump blk_ret, v2
 
 blk3: () <-- (blk1)
 	Yield v0
