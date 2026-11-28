@@ -34,6 +34,12 @@ type Builder interface {
 	// correctness.
 	MarkUnlikelyEdge(blk, succ BasicBlock)
 
+	// MarkNextAccessMayFault marks the next load inserted (until the next load
+	// or store) as one that may fault: its address has no explicit bounds
+	// check (a guard-page memory), so it must stay alive even when its result
+	// is unused, or an out-of-bounds load would not trap. See Instruction.mayFault.
+	MarkNextAccessMayFault()
+
 	// SetCurrentBlock sets the instruction insertion target to the BasicBlock `b`.
 	SetCurrentBlock(b BasicBlock)
 
@@ -198,6 +204,10 @@ func NewBuilder() Builder {
 
 // builder implements Builder interface.
 type builder struct {
+	// nextAccessMayFault is set by MarkNextAccessMayFault and consumed by the
+	// next load or store InsertInstruction sees.
+	nextAccessMayFault bool
+
 	basicBlocksPool  nativeapi.Pool[basicBlock]
 	instructionsPool nativeapi.Pool[Instruction]
 	varLengthPool    nativeapi.VarLengthPool[Value]
@@ -365,6 +375,7 @@ func (b *builder) AddVecProgram(p *VecProgram) int {
 func (b *builder) VecProgram(n int) *VecProgram { return b.vecPrograms[n] }
 
 func (b *builder) Init(s *Signature) {
+	b.nextAccessMayFault = false
 	clear(b.vecPrograms)
 	b.vecPrograms = b.vecPrograms[:0]
 	b.nextVariable = 0
@@ -492,8 +503,37 @@ func (b *builder) MoveToCurrentBlock(instr *Instruction, from BasicBlock) {
 	b.currentBB.insertInstruction(b, instr)
 }
 
+// MarkNextAccessMayFault implements Builder.MarkNextAccessMayFault.
+func (b *builder) MarkNextAccessMayFault() { b.nextAccessMayFault = true }
+
+type memoryAccessKind byte
+
+const (
+	accessNone memoryAccessKind = iota
+	accessLoad
+	accessStore
+)
+
+// instructionMemoryAccess classifies the linear-memory loads and stores a
+// wasm load or store lowers to.
+var instructionMemoryAccess = [opcodeEnd]memoryAccessKind{
+	OpcodeLoad: accessLoad, OpcodeLoadSplat: accessLoad, OpcodeVZeroExtLoad: accessLoad,
+	OpcodeUload8: accessLoad, OpcodeUload16: accessLoad, OpcodeUload32: accessLoad,
+	OpcodeSload8: accessLoad, OpcodeSload16: accessLoad, OpcodeSload32: accessLoad,
+	OpcodeStore: accessStore, OpcodeIstore8: accessStore, OpcodeIstore16: accessStore, OpcodeIstore32: accessStore,
+}
+
 // InsertInstruction implements Builder.InsertInstruction.
 func (b *builder) InsertInstruction(instr *Instruction) {
+	if b.nextAccessMayFault {
+		switch instructionMemoryAccess[instr.opcode] {
+		case accessLoad:
+			instr.mayFault = true
+			b.nextAccessMayFault = false
+		case accessStore:
+			b.nextAccessMayFault = false
+		}
+	}
 	b.currentBB.insertInstruction(b, instr)
 	if instr.opcode == OpcodeImul {
 		b.imuls++

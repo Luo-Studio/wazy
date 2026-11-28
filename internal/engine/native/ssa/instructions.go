@@ -46,6 +46,11 @@ type Instruction struct {
 	// contextLoad marks a load of module state that only a call or a store to the module context can
 	// change. See MarkContextLoad.
 	contextLoad bool
+	// mayFault marks a load of a guard-page memory with no explicit bounds
+	// check (see Builder.MarkNextAccessMayFault): its fault is the
+	// out-of-bounds trap, so it is classified sideEffectTraps (always alive,
+	// still folded within its group) instead of sideEffectNone.
+	mayFault bool
 	// pinned marks a float constant LICM moved out of a loop: it is computed once where it now stands,
 	// into a register the loop reads, rather than at each use. See Constant.
 	pinned bool
@@ -1003,6 +1008,8 @@ var instructionSideEffects = [opcodeEnd]sideEffect{
 func (i *Instruction) sideEffect() sideEffect {
 	if e := instructionSideEffects[i.opcode]; e == sideEffectUnknown {
 		panic("BUG: side effect info not registered for " + i.opcode.String())
+	} else if e == sideEffectNone && i.mayFault {
+		return sideEffectTraps
 	} else {
 		return e
 	}
