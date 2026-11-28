@@ -240,6 +240,79 @@ blk3: () <-- (blk1,blk2)
 `,
 		},
 		{
+			name: "local extend cse",
+			pass: passLocalExtendCSEOpt,
+			// DCE drops the merged copies and resolves the aliases in the output.
+			postPass: passDeadCodeEliminationOpt,
+			setup: func(b *builder) func(*testing.T) {
+				entry, next := b.AllocateBasicBlock(), b.AllocateBasicBlock()
+				index := entry.AddParam(b, TypeI32)
+				memBase := entry.AddParam(b, TypeI64)
+				// access inserts base + zext(ireduce(zext(index))), the shape of a
+				// guard-page address, and a load from it.
+				access := func(offset uint32) {
+					ext := b.AllocateInstruction().AsUExtend(index, 32, 64).Insert(b).Return()
+					red := b.AllocateInstruction().AsIreduce(ext, TypeI32).Insert(b).Return()
+					ext2 := b.AllocateInstruction().AsUExtend(red, 32, 64).Insert(b).Return()
+					addr := b.AllocateInstruction().AsIadd(memBase, ext2).Insert(b).Return()
+					b.MarkNextAccessMayFault()
+					b.AllocateInstruction().AsLoad(addr, offset, TypeI64).Insert(b)
+				}
+				b.SetCurrentBlock(entry)
+				access(0)
+				access(8)
+				b.AllocateInstruction().AsJump(ValuesNil, next).Insert(b)
+				// Another block keeps its own copy.
+				b.SetCurrentBlock(next)
+				access(16)
+				b.AllocateInstruction().AsReturn(ValuesNil).Insert(b)
+				b.Seal(entry)
+				b.Seal(next)
+				return nil
+			},
+			before: `
+blk0: (v0:i32, v1:i64)
+	v2:i64 = UExtend v0, 32->64
+	v3:i32 = Ireduce v2
+	v4:i64 = UExtend v3, 32->64
+	v5:i64 = Iadd v1, v4
+	v6:i64 = Load v5, 0x0
+	v7:i64 = UExtend v0, 32->64
+	v8:i32 = Ireduce v7
+	v9:i64 = UExtend v8, 32->64
+	v10:i64 = Iadd v1, v9
+	v11:i64 = Load v10, 0x8
+	Jump blk1
+
+blk1: () <-- (blk0)
+	v12:i64 = UExtend v0, 32->64
+	v13:i32 = Ireduce v12
+	v14:i64 = UExtend v13, 32->64
+	v15:i64 = Iadd v1, v14
+	v16:i64 = Load v15, 0x10
+	Return
+`,
+			after: `
+blk0: (v0:i32, v1:i64)
+	v2:i64 = UExtend v0, 32->64
+	v3:i32 = Ireduce v2
+	v4:i64 = UExtend v3, 32->64
+	v5:i64 = Iadd v1, v4
+	v6:i64 = Load v5, 0x0
+	v10:i64 = Iadd v1, v4
+	v11:i64 = Load v10, 0x8
+	Jump blk1
+
+blk1: () <-- (blk0)
+	v12:i64 = UExtend v0, 32->64
+	v13:i32 = Ireduce v12
+	v14:i64 = UExtend v13, 32->64
+	v15:i64 = Iadd v1, v14
+	v16:i64 = Load v15, 0x10
+	Return
+`,
+		},
+		{
 			name: "redundant phis",
 			pass: passRedundantPhiEliminationOpt,
 			setup: func(b *builder) func(*testing.T) {

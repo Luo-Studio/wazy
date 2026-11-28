@@ -26,6 +26,9 @@ func (b *builder) runPreBlockLayoutPasses() {
 	// The result of passCalculateImmediateDominators will be used by various passes below.
 	passCalculateImmediateDominators(b)
 	passRedundantPhiEliminationOpt(b)
+	if b.guardAccesses {
+		passLocalExtendCSEOpt(b)
+	}
 	passWidenMemoryBoundsOpt(b)
 	passDominatedMemoryBoundsEliminationOpt(b)
 	passMergeBoundsChecksOpt(b)

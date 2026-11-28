@@ -207,6 +207,10 @@ type builder struct {
 	// nextAccessMayFault is set by MarkNextAccessMayFault and consumed by the
 	// next load or store InsertInstruction sees.
 	nextAccessMayFault bool
+	// guardAccesses is set once MarkNextAccessMayFault was called for this
+	// function; it turns passLocalExtendCSEOpt on.
+	guardAccesses bool
+	extendCSE     map[extendCSEKey]Value
 
 	basicBlocksPool  nativeapi.Pool[basicBlock]
 	instructionsPool nativeapi.Pool[Instruction]
@@ -376,6 +380,7 @@ func (b *builder) VecProgram(n int) *VecProgram { return b.vecPrograms[n] }
 
 func (b *builder) Init(s *Signature) {
 	b.nextAccessMayFault = false
+	b.guardAccesses = false
 	clear(b.vecPrograms)
 	b.vecPrograms = b.vecPrograms[:0]
 	b.nextVariable = 0
@@ -504,7 +509,10 @@ func (b *builder) MoveToCurrentBlock(instr *Instruction, from BasicBlock) {
 }
 
 // MarkNextAccessMayFault implements Builder.MarkNextAccessMayFault.
-func (b *builder) MarkNextAccessMayFault() { b.nextAccessMayFault = true }
+func (b *builder) MarkNextAccessMayFault() {
+	b.nextAccessMayFault = true
+	b.guardAccesses = true
+}
 
 type memoryAccessKind byte
 
