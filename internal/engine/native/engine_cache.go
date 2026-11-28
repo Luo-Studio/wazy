@@ -43,6 +43,12 @@ func fileCacheKey(m *wasm.Module) (ret filecache.Key) {
 	s := sha256.New()
 	s.Write(m.ID[:])
 	s.Write(magic)
+	// A backend whose code for the same module changed with a fix has a
+	// revision (see codegenRevision): entries holding the old code must miss.
+	// A backend at revision 0 writes nothing, so its existing entries still hit.
+	if codegenRevision != 0 {
+		s.Write([]byte{'r', codegenRevision})
+	}
 	// Write the CPU features so that we can cache the compiled module for the same CPU.
 	// This prevents the incompatible CPU features from being used.
 	//

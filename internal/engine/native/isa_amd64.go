@@ -12,6 +12,10 @@ func newMachine() backend.Machine {
 	return amd64.NewBackend()
 }
 
+// codegenRevision is part of the compilation cache key (fileCacheKey); see the
+// arm64 one. 0 leaves the key as it was before backends had a revision.
+const codegenRevision = 0
+
 // inlinedCallAt reports whether the call returning to retAddr is from a copy of the body of the function
 // holding it, which has its own frame in a backtrace.
 func inlinedCallAt(retAddr uintptr) bool {
