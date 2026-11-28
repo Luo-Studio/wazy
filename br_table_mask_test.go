@@ -14,8 +14,9 @@ var brTableMaskWasm []byte
 
 // TestBrTableMask checks the amd64 lowering's shortcuts for a value that is an
 // AND with a small constant (a br_table without its index clamp, an i32
-// narrowing without its move) against the interpreter, including the cases
-// where the constant is one too large or too wide for the shortcut.
+// narrowing without its move) and for the narrowing of a 64-bit add (a 32-bit
+// LEA) against the interpreter, including the cases where the constant is one
+// too large or too wide for the shortcut.
 func TestBrTableMask(t *testing.T) {
 	if !platform.CompilerSupported() {
 		t.Skip()
@@ -32,7 +33,7 @@ func TestBrTableMask(t *testing.T) {
 
 	xs := []uint64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 0x7fffffff, 0x80000000, 0xfffffff8, 0xffffffff,
 		1 << 32, 1<<32 | 7, 0xffffffff_ffffffff, 0x12345678_9abcdef0, 0xfffffff0_00000008}
-	for _, fn := range []string{"mask7", "mask8", "wrapmask3", "wrapand", "wrapandbig"} {
+	for _, fn := range []string{"mask7", "mask8", "wrapmask3", "wrapand", "wrapandbig", "wrapaddk", "wrapaddwide"} {
 		for _, x := range xs {
 			arg := x
 			if fn == "mask7" || fn == "mask8" {
@@ -43,6 +44,15 @@ func TestBrTableMask(t *testing.T) {
 			got, err := cm.ExportedFunction(fn).Call(ctx, arg)
 			require.NoError(t, err)
 			require.Equal(t, want, got, "%s(%#x)", fn, arg)
+		}
+	}
+	for _, x := range xs {
+		for _, y := range xs {
+			want, err := im.ExportedFunction("wrapadd").Call(ctx, x, y)
+			require.NoError(t, err)
+			got, err := cm.ExportedFunction("wrapadd").Call(ctx, x, y)
+			require.NoError(t, err)
+			require.Equal(t, want, got, "wrapadd(%#x, %#x)", x, y)
 		}
 	}
 }

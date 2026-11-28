@@ -1325,6 +1325,28 @@ func (m *machine) LowerInstr(instr *ssa.Instruction) {
 				m.copyTo(src.reg(), rd)
 				break
 			}
+			if argDef := m.c.ValueDefinition(instr.Arg()); m.c.MatchInstr(argDef, ssa.OpcodeIadd) {
+				// Narrowing a 64-bit add whose only use is this: a 32-bit LEA computes
+				// the sum modulo 2^32 and zero-extends it, which is exactly the
+				// narrowed sum (the low 32 bits of a sum depend only on the low 32
+				// bits of the addends). This saves the movl after the add, the shape
+				// of every "i64.add; i32.wrap_i64" pointer computation. The second
+				// addend is never a folded load: reading only its low half could
+				// skip a fault a guard-page access must take.
+				add := argDef.Instr
+				x, y := add.Arg2()
+				rn := m.getOperand_Reg(m.c.ValueDefinition(x))
+				rm := m.getOperand_Imm32_Reg(m.c.ValueDefinition(y))
+				var am *amode
+				if rm.kind == operandKindImm32 {
+					am = m.newAmodeImmReg(rm.imm32(), rn.reg())
+				} else {
+					am = m.newAmodeRegRegShift(0, rn.reg(), rm.reg(), 0)
+				}
+				add.MarkLowered()
+				m.insert(m.allocateInstr().asLEA(newOperandMem(am), rd, false))
+				break
+			}
 			// Narrowing to i32 is a plain 32-bit move: writing a 32-bit register zeroes
 			// bits 63:32 of the destination, which discards the high half of the source
 			// exactly as Ireduce requires. extModeLQ with movzx encodes as 0x8b /r

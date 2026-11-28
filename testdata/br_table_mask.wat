@@ -28,4 +28,12 @@
     (i64.extend_i32_u (i32.add (i32.wrap_i64 (i64.and (local.get $x) (i64.const 0x7fffffff))) (i32.const 0))))
   (func (export "wrapandbig") (param $x i64) (result i64)
     (i64.extend_i32_u (i32.wrap_i64 (i64.and (local.get $x) (i64.const 0xffffffff0)))))
+;; wrap(i64 x + y), wrap(x + small const) and wrap(x + wide const), widened back:
+  ;; the narrowed sum must have bits 63:32 clear.
+  (func (export "wrapadd") (param $x i64) (param $y i64) (result i64)
+    (i64.extend_i32_u (i32.wrap_i64 (i64.add (local.get $x) (local.get $y)))))
+  (func (export "wrapaddk") (param $x i64) (result i64)
+    (i64.extend_i32_u (i32.wrap_i64 (i64.add (local.get $x) (i64.const -8)))))
+  (func (export "wrapaddwide") (param $x i64) (result i64)
+    (i64.extend_i32_u (i32.wrap_i64 (i64.add (local.get $x) (i64.const 0x100000008)))))
 )
