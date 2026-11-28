@@ -212,6 +212,10 @@ type Module struct {
 	// IsHostModule true if this is the host module, false otherwise.
 	IsHostModule bool
 
+	// NoCompilationCache keeps this module out of the runtime's compilation cache: neither looked up in it nor
+	// added (see api.WithoutCompilationCache).
+	NoCompilationCache bool
+
 	// functionDefinitionSectionInitOnce guards FunctionDefinitionSection so that it is initialized exactly once.
 	functionDefinitionSectionInitOnce sync.Once
 
