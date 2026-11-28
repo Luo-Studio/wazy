@@ -210,7 +210,7 @@ type builder struct {
 	// guardAccesses is set once MarkNextAccessMayFault was called for this
 	// function; it turns passLocalExtendCSEOpt on.
 	guardAccesses bool
-	extendCSE     map[extendCSEKey]Value
+	extendCSE     map[extendCSEKey]extendCSEValue
 
 	basicBlocksPool  nativeapi.Pool[basicBlock]
 	instructionsPool nativeapi.Pool[Instruction]

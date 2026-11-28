@@ -269,3 +269,59 @@ func TestMemoryBaseHintCode(t *testing.T) {
 		})
 	}
 }
+
+var narrowingMove = regexp.MustCompile(`^\tmovzx\.lq %\w+, %\w+$`)
+
+// TestNarrowedSumSharedBelow pins the code of a 64-bit sum that is narrowed to an address in one block
+// and again in a block under it (testdata/extend_cse.wat, see TestExtendCSE in the root package). With
+// guard pages the narrowings are one, so the sum is computed as 32 bits and no move narrows it. Without
+// them each block narrows for itself.
+func TestNarrowedSumSharedBelow(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip()
+	}
+	bin, err := os.ReadFile("../../../../testdata/extend_cse.wasm")
+	require.NoError(t, err)
+	m, err := binary.DecodeModule(bin, api.CoreFeaturesV2, 4, false, 0, false, false)
+	require.NoError(t, err)
+	require.NoError(t, m.Validate(api.CoreFeaturesV2))
+	for _, tc := range []struct {
+		name   string
+		index  wasm.Index
+		guard  bool
+		shared bool
+	}{
+		{name: "read, tested, read again", index: 0, guard: true, shared: true},
+		{name: "a lookup as a translator writes it", index: 1, guard: true, shared: true},
+		{name: "read, tested, read again, no guard pages", index: 0},
+		{name: "in two arms and after them", index: 2, guard: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ssab := ssa.NewBuilder()
+			offset := nativeapi.NewModuleContextOffsetData(m, false)
+			fc := frontend.NewFrontendCompiler(m, ssab, &offset, false, false).WithGuardPages(tc.guard)
+			fc.SetInlineLeaves(false)
+			be := backend.NewCompiler(context.Background(), newMachine(), ssab)
+			code := &m.CodeSection[tc.index]
+			typeIndex := m.FunctionSection[tc.index]
+			fc.Init(tc.index, typeIndex, &m.TypeSection[typeIndex], code.LocalTypes, code.Body, false, 0)
+			fc.LowerToSSA()
+			ssab.RunPasses()
+			be.Lower()
+			be.RegAlloc()
+			require.NoError(t, be.Finalize(context.Background()))
+			text := be.Format()
+			moves := 0
+			for _, l := range strings.Split(text, "\n") {
+				if narrowingMove.MatchString(l) {
+					moves++
+				}
+			}
+			if tc.shared {
+				require.Equal(t, 0, moves, text)
+			} else {
+				require.True(t, moves > 0, text)
+			}
+		})
+	}
+}
