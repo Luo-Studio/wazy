@@ -3,6 +3,7 @@ package platform
 import (
 	"bufio"
 	"fmt"
+	"math/rand"
 	"os"
 	"strings"
 	"testing"
@@ -220,4 +221,82 @@ func TestPacksCodeSegment(t *testing.T) {
 	require.False(t, PacksCodeSegment(PackedCodeSegmentMax+1))
 	require.False(t, IsPackedCodeSegment(nil))
 	require.False(t, IsPackedCodeSegment(make([]byte, 64)))
+}
+
+// Segments are allocated, written and freed from many goroutines at once, as modules are compiled
+// and collected: none overlaps another while both are allocated.
+func TestAllocCodeSegment_concurrent(t *testing.T) {
+	requirePacksCode(t)
+	segments, _ := PackedCodeSegments()
+	const workers, rounds = 8, 400
+	errs := make(chan error, workers)
+	for g := 0; g < workers; g++ {
+		go func(g int) {
+			rng := rand.New(rand.NewSource(int64(g)))
+			type held struct {
+				code []byte
+				tag  byte
+			}
+			var mine []held
+			check := func(h held) error {
+				for i, b := range h.code {
+					if b != h.tag {
+						return fmt.Errorf("worker %d: byte %d of a segment of %d is %#x, not %#x", g, i, len(h.code), b, h.tag)
+					}
+				}
+				return nil
+			}
+			for r := 0; r < rounds; r++ {
+				if len(mine) > 0 && rng.Intn(3) == 0 {
+					i := rng.Intn(len(mine))
+					h := mine[i]
+					mine[i] = mine[len(mine)-1]
+					mine = mine[:len(mine)-1]
+					if err := check(h); err != nil {
+						errs <- err
+						return
+					}
+					if err := MunmapCodeSegment(h.code); err != nil {
+						errs <- err
+						return
+					}
+					continue
+				}
+				size := 1 + rng.Intn(3000)
+				if rng.Intn(20) == 0 {
+					size = 1 + rng.Intn(PackedCodeSegmentMax)
+				}
+				code, w, err := AllocCodeSegment(size)
+				if err != nil {
+					errs <- err
+					return
+				}
+				h := held{code: code, tag: byte(g*31 + r)}
+				for i := range w {
+					w[i] = h.tag
+				}
+				if err := SealCodeSegment(code); err != nil {
+					errs <- err
+					return
+				}
+				mine = append(mine, h)
+			}
+			for _, h := range mine {
+				if err := check(h); err != nil {
+					errs <- err
+					return
+				}
+				if err := MunmapCodeSegment(h.code); err != nil {
+					errs <- err
+					return
+				}
+			}
+			errs <- nil
+		}(g)
+	}
+	for g := 0; g < workers; g++ {
+		require.NoError(t, <-errs)
+	}
+	n, _ := PackedCodeSegments()
+	require.Equal(t, segments, n)
 }
