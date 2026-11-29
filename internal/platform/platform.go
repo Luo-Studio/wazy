@@ -60,6 +60,30 @@ func MmapCodeSegment(size int) ([]byte, error) {
 	return mmapCodeSegment(size)
 }
 
+// AllocCodeSegment returns size bytes of memory for native code: code is the memory as the code will
+// run in it, and w is the same memory to write the code to, which is another address when the segment
+// is a packed one (see codepack.go) and code itself when it is a mapping of its own. Whatever is
+// written must go through w, and SealCodeSegment must follow before any of it runs. Release code with
+// MunmapCodeSegment.
+func AllocCodeSegment(size int) (code, w []byte, err error) {
+	if size == 0 {
+		panic("BUG: AllocCodeSegment with zero length")
+	}
+	if code, w = allocPackedCodeSegment(size); code != nil {
+		return code, w, nil
+	}
+	code, err = mmapCodeSegment(size)
+	return code, code, err
+}
+
+// SealCodeSegment makes code, from AllocCodeSegment and now written, executable.
+func SealCodeSegment(code []byte) error {
+	if IsPackedCodeSegment(code) {
+		return nil
+	}
+	return MprotectCodeSegment(code)
+}
+
 // CodeFileAlignment is the alignment MapCodeSegmentFromFile needs of a file
 // offset: a multiple of the page size on every platform wazy runs on.
 const CodeFileAlignment = 64 << 10
@@ -91,6 +115,9 @@ func MapCodeSegmentFromFile(f *os.File, offset int64, size int) ([]byte, error) 
 func MunmapCodeSegment(code []byte) error {
 	if len(code) == 0 {
 		panic("BUG: MunmapCodeSegment with zero length")
+	}
+	if freePackedCodeSegment(code) {
+		return nil
 	}
 	return munmapCodeSegment(code)
 }

@@ -13,10 +13,24 @@ import (
 	"github.com/samyfodil/wazy/internal/testing/require"
 )
 
+// unpackedCode returns code of a size that is mapped from its cache file: more than is packed where
+// small code segments are (see platform.AllocCodeSegment), and five bytes elsewhere.
+func unpackedCode() []byte {
+	n := 5
+	if platform.PacksCodeSegment(n) {
+		n += platform.PackedCodeSegmentMax
+	}
+	code := make([]byte, n)
+	for i := range code {
+		code[i] = byte(i%251 + 1)
+	}
+	return code
+}
+
 // A file cache hit maps the code from the cache file rather than copying it
 // into anonymous memory.
 func TestDeserializeCompiledModule_mapsCodeFromFile(t *testing.T) {
-	code := []byte{1, 2, 3, 4, 5}
+	code := unpackedCode()
 	entry, err := io.ReadAll(serializeCompiledModule(testVersion, &compiledModule{
 		executables:     &executables{executable: code},
 		functionOffsets: []int{0},
@@ -35,16 +49,60 @@ func TestDeserializeCompiledModule_mapsCodeFromFile(t *testing.T) {
 	require.Equal(t, f.Name(), mappingPath(t, uintptr(unsafe.Pointer(&cm.executable[0]))))
 }
 
-// The mapped code is released when the rest of the entry fails to decode, or
-// turns out to be stale.
-func TestDeserializeCompiledModule_unmapsCodeOnError(t *testing.T) {
+// A file cache hit copies the code of a small module into a packed code segment, where there are
+// such, and frees the segment when the rest of the entry fails to decode or turns out to be stale.
+func TestDeserializeCompiledModule_packsSmallCode(t *testing.T) {
+	code := []byte{1, 2, 3, 4, 5}
+	if !platform.PacksCodeSegment(len(code)) {
+		t.Skip("no packed code segments here")
+	}
 	entry, err := io.ReadAll(serializeCompiledModule(testVersion, &compiledModule{
-		executables:     &executables{executable: []byte{1, 2, 3, 4, 5}},
+		executables:     &executables{executable: code},
 		functionOffsets: []int{0},
 		ehTables:        make([][]nativeapi.EhEntry, 1),
 	}))
 	require.NoError(t, err)
-	codeEnd := executablePadding(len(magic)+1+len(testVersion)+4+8+8) + len(magic) + 1 + len(testVersion) + 4 + 8 + 8 + 5 + 4
+	before, _ := platform.PackedCodeSegments()
+
+	f := cacheFile(t, entry)
+	cm, staleCache, err := deserializeCompiledModule(testVersion, f)
+	require.NoError(t, err)
+	require.False(t, staleCache)
+	require.Equal(t, code, cm.executable)
+	require.False(t, isMapped(t, f.Name()))
+	n, _ := platform.PackedCodeSegments()
+	require.Equal(t, before+1, n)
+	require.NoError(t, platform.MunmapCodeSegment(cm.executable))
+	n, _ = platform.PackedCodeSegments()
+	require.Equal(t, before, n)
+
+	codeEnd := executablePadding(len(magic)+1+len(testVersion)+4+8+8) + len(magic) + 1 + len(testVersion) + 4 + 8 + 8 + len(code) + 4
+	_, _, err = deserializeCompiledModule(testVersion, cacheFile(t, entry[:codeEnd]))
+	require.EqualError(t, err, "compilationcache: error reading source map presence: EOF")
+	n, _ = platform.PackedCodeSegments()
+	require.Equal(t, before, n)
+
+	stale := append([]byte(nil), entry...)
+	stale[len(stale)-5] = entryPreambleFormatVersion + 1
+	cm, staleCache, err = deserializeCompiledModule(testVersion, cacheFile(t, stale))
+	require.NoError(t, err)
+	require.True(t, staleCache)
+	require.Nil(t, cm)
+	n, _ = platform.PackedCodeSegments()
+	require.Equal(t, before, n)
+}
+
+// The mapped code is released when the rest of the entry fails to decode, or
+// turns out to be stale.
+func TestDeserializeCompiledModule_unmapsCodeOnError(t *testing.T) {
+	code := unpackedCode()
+	entry, err := io.ReadAll(serializeCompiledModule(testVersion, &compiledModule{
+		executables:     &executables{executable: code},
+		functionOffsets: []int{0},
+		ehTables:        make([][]nativeapi.EhEntry, 1),
+	}))
+	require.NoError(t, err)
+	codeEnd := executablePadding(len(magic)+1+len(testVersion)+4+8+8) + len(magic) + 1 + len(testVersion) + 4 + 8 + 8 + len(code) + 4
 
 	t.Run("truncated", func(t *testing.T) {
 		f := cacheFile(t, entry[:codeEnd])

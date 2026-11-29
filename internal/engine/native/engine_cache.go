@@ -377,15 +377,21 @@ func serializeCompiledModule(wazyVersion string, cm *compiledModule) io.Reader {
 // is shared through the page cache and only becomes resident as it runs; the
 // bytes are still read through bufReader, which doesn't touch the mapping, to
 // verify the checksum. Where the file can't be mapped, it copies, as before.
+//
+// It also copies the code of a small module where small code segments are packed (see
+// platform.AllocCodeSegment): mapped from its file, such code would begin a page of its own, which is
+// what packing is there to avoid, and the pages it would share through the page cache are few.
 func readExecutable(rc io.ReadCloser, bufReader *bufio.Reader, offset int64, executableLen uint64) (_ []byte, err error) {
 	var code []byte
 	mapped := false
-	if f, ok := rc.(*os.File); ok {
+	if f, ok := rc.(*os.File); ok && !platform.PacksCodeSegment(int(executableLen)) {
 		code, err = platform.MapCodeSegmentFromFile(f, offset, int(executableLen))
 		mapped = err == nil
 	}
+	// w is where the code is written when it is copied.
+	var w []byte
 	if !mapped {
-		if code, err = platform.MmapCodeSegment(int(executableLen)); err != nil {
+		if code, w, err = platform.AllocCodeSegment(int(executableLen)); err != nil {
 			return nil, fmt.Errorf("compilationcache: error mmapping executable (len=%d): %v", executableLen, err)
 		}
 	}
@@ -403,10 +409,10 @@ func readExecutable(rc io.ReadCloser, bufReader *bufio.Reader, offset int64, exe
 		}
 		expected = h.Sum32()
 	} else {
-		if _, err = io.ReadFull(bufReader, code); err != nil {
+		if _, err = io.ReadFull(bufReader, w); err != nil {
 			return nil, fmt.Errorf("compilationcache: error reading executable (len=%d): %v", executableLen, err)
 		}
-		expected = crc32.Checksum(code, crc)
+		expected = crc32.Checksum(w, crc)
 	}
 
 	var checksum [4]byte
@@ -417,7 +423,7 @@ func readExecutable(rc io.ReadCloser, bufReader *bufio.Reader, offset int64, exe
 	}
 
 	if !mapped {
-		if err = platform.MprotectCodeSegment(code); err != nil {
+		if err = platform.SealCodeSegment(code); err != nil {
 			return nil, err
 		}
 	}

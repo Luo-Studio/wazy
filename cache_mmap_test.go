@@ -58,7 +58,10 @@ func TestCompilationCache_mappedCodeOutlivesCompiledModule(t *testing.T) {
 	fac := mod.ExportedFunction("fac-ssa")
 	// Check the code really is mapped, where the directory allows mapping
 	// code at all: a noexec /tmp, as in some CI containers, falls back to the copy.
-	if goruntime.GOOS == "linux" && canMapCode(t, dir) {
+	// A module as small as this one is not mapped from its file where small code segments are
+	// packed (see platform.AllocCodeSegment): its code is then a copy, which must outlive the
+	// CompiledModule just the same.
+	if goruntime.GOOS == "linux" && canMapCode(t, dir) && !platform.PacksCodeSegment(1) {
 		maps, err := os.ReadFile("/proc/self/maps")
 		require.NoError(t, err)
 		require.True(t, strings.Contains(string(maps), dir), "code is not mapped from %s", dir)

@@ -491,8 +491,9 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 		cm.tryTableInfo = sharedTTM.Table()
 	}
 
-	// Allocate executable memory and then copy the generated machine code.
-	executable, err := platform.MmapCodeSegment(relocator.totalSize)
+	// Allocate executable memory and then copy the generated machine code. The code is written
+	// through w, which is not where it runs when the module is small: see platform.AllocCodeSegment.
+	executable, w, err := platform.AllocCodeSegment(relocator.totalSize)
 	if err != nil {
 		panic(err)
 	}
@@ -500,7 +501,7 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 
 	for i, b := range relocator.bodies {
 		offset := cm.functionOffsets[i]
-		copy(executable[offset:], b)
+		copy(w[offset:], b)
 	}
 
 	if nativeapi.PerfMapEnabled {
@@ -515,9 +516,9 @@ func (e *engine) compileModule(ctx context.Context, module *wasm.Module, listene
 
 	rebaseEhTables(cm)
 
-	relocator.resolveRelocations(machine, executable, importedFns)
+	relocator.resolveRelocations(machine, w, importedFns)
 
-	if err = platform.MprotectCodeSegment(executable); err != nil {
+	if err = platform.SealCodeSegment(executable); err != nil {
 		return nil, err
 	}
 	cm.sharedFunctions = e.sharedFunctions
@@ -901,7 +902,7 @@ func (e *engine) compileHostModule(ctx context.Context, module *wasm.Module, lis
 	}
 
 	// Allocate executable memory and then copy the generated machine code.
-	executable, err := platform.MmapCodeSegment(totalSize)
+	executable, w, err := platform.AllocCodeSegment(totalSize)
 	if err != nil {
 		panic(err)
 	}
@@ -909,14 +910,14 @@ func (e *engine) compileHostModule(ctx context.Context, module *wasm.Module, lis
 
 	for i, b := range bodies {
 		offset := cm.functionOffsets[i]
-		copy(executable[offset:], b)
+		copy(w[offset:], b)
 	}
 
 	if nativeapi.PerfMapEnabled {
 		nativeapi.PerfMap.Flush(uintptr(unsafe.Pointer(&executable[0])), cm.functionOffsets)
 	}
 
-	if err = platform.MprotectCodeSegment(executable); err != nil {
+	if err = platform.SealCodeSegment(executable); err != nil {
 		return nil, err
 	}
 	e.setFinalizer(cm.executables, executablesFinalizer)
@@ -1214,14 +1215,14 @@ func executablesFinalizer(exec *executables) {
 }
 
 func mmapExecutable(src []byte) []byte {
-	executable, err := platform.MmapCodeSegment(len(src))
+	executable, w, err := platform.AllocCodeSegment(len(src))
 	if err != nil {
 		panic(err)
 	}
 
-	copy(executable, src)
+	copy(w, src)
 
-	if err = platform.MprotectCodeSegment(executable); err != nil {
+	if err = platform.SealCodeSegment(executable); err != nil {
 		panic(err)
 	}
 	return executable
