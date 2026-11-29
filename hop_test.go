@@ -173,3 +173,25 @@ func BenchmarkHopChain(b *testing.B) {
 		}
 	}
 }
+
+// PackedCodeSegments counts the code of small compiled modules where code is packed.
+func TestPackedCodeSegments(t *testing.T) {
+	if !platform.CompilerSupported() {
+		t.Skip()
+	}
+	ctx := context.Background()
+	r := NewRuntimeWithConfig(ctx, NewRuntimeConfigCompiler().WithCoreFeatures(api.CoreFeaturesV2|api.CoreFeatureTailCall))
+	defer r.Close(ctx)
+	_, err := r.CompileModule(ctx, hopBlock(t, 1))
+	require.NoError(t, err)
+	segments, regions := PackedCodeSegments()
+	if !platform.PacksCodeSegment(len(hopBlockWasm)) {
+		// Not here, or not after the first region could not be mapped.
+		require.Equal(t, 0, regions)
+		require.Equal(t, 0, segments)
+		return
+	}
+	require.True(t, regions >= 1, "%d regions", regions)
+	// The module's code and its entry preambles, at least.
+	require.True(t, segments >= 2, "%d segments", segments)
+}
