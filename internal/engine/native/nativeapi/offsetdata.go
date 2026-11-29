@@ -15,6 +15,8 @@ const (
 	FunctionInstanceModuleContextOpaquePtrOffset = 8
 	// FunctionInstanceTypeIDOffset is an offset of `typeID` field in native.functionInstance
 	FunctionInstanceTypeIDOffset = 16
+	// FunctionInstanceIndexInModuleOffset is an offset of `indexInModule` field in native.functionInstance
+	FunctionInstanceIndexInModuleOffset = 20
 )
 
 const (
@@ -157,13 +159,20 @@ type ModuleContextOffsetData struct {
 	MemoriesBegin,
 	ImportedFunctionsBegin,
 	GlobalsBegin,
-	TypeIDs1stElement,
 	TablesBegin,
 	TagsBegin,
 	BeforeListenerTrampolines1stElement,
 	AfterListenerTrampolines1stElement,
 	DataInstances1stElement,
-	ElementInstances1stElement Offset
+	ElementInstances1stElement,
+	// TypeIDsBegin is the base of the module instance's type IDs, one 4-byte wasm.FunctionTypeID per
+	// entry of the module's type section, copied from wasm.ModuleInstance.TypeIDs when the instance is
+	// set up (they never change after that). The type check of an indirect call compares against an
+	// entry with one load off the module context, which the function has in a register and whose lines
+	// it has in cache; behind a pointer, as this was, the entry was a second, dependent load from an
+	// allocation of its own. They come last, so that however many there are they move nothing else.
+	// See TypeIDOffset. Only present when the module has a table.
+	TypeIDsBegin Offset
 }
 
 // ImportedFunctionOffset returns an offset of the i-th imported function.
@@ -223,6 +232,11 @@ func (m *ModuleContextOffsetData) LocalMemoryInstancePtrOffset(memoryIndex int) 
 	return m.MemoryOffset(memoryIndex) + 16
 }
 
+// TypeIDOffset returns the offset of the type ID of the module's typeIndex-th type. See TypeIDsBegin.
+func (m *ModuleContextOffsetData) TypeIDOffset(typeIndex wasm.Index) Offset {
+	return m.TypeIDsBegin + Offset(typeIndex)*4
+}
+
 // TableOffset returns an offset of the i-th table instance.
 func (m *ModuleContextOffsetData) TableOffset(tableIndex int) Offset {
 	return m.TablesBegin + Offset(tableIndex)*8
@@ -271,16 +285,13 @@ func NewModuleContextOffsetData(m *wasm.Module, withListener bool) ModuleContext
 		ret.GlobalsBegin = -1
 	}
 
-	if tables := len(m.TableSection) + int(m.ImportTableCount); tables > 0 {
+	tables := len(m.TableSection) + int(m.ImportTableCount)
+	if tables > 0 {
 		offset = align8(offset)
-		ret.TypeIDs1stElement = offset
-		offset += 8 // First element of TypeIDs.
-
 		ret.TablesBegin = offset
 		// Pointers to *wasm.TableInstance.
 		offset += Offset(tables) * 8
 	} else {
-		ret.TypeIDs1stElement = -1
 		ret.TablesBegin = -1
 	}
 
@@ -310,6 +321,14 @@ func NewModuleContextOffsetData(m *wasm.Module, withListener bool) ModuleContext
 
 	ret.ElementInstances1stElement = offset
 	offset += 8 // First element of ElementInstances.
+
+	if tables > 0 {
+		ret.TypeIDsBegin = offset
+		// One wasm.FunctionTypeID for each type.
+		offset += align8(Offset(len(m.TypeSection)) * 4)
+	} else {
+		ret.TypeIDsBegin = -1
+	}
 
 	ret.TotalSize = int(align16(offset))
 	return ret

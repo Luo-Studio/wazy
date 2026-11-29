@@ -28,9 +28,11 @@ type (
 		parent    *compiledModule
 		module    *wasm.ModuleInstance
 		opaque    moduleContextOpaque
-		// funcrefs is the dense funcref memo, one slot per wasm.Module.FuncrefSlots entry, built
-		// once by funcrefsOnce. See localFuncref.
-		funcrefs     []functionInstance
+		// funcrefs is the dense funcref memo, one functionInstance record per slot of
+		// compiledModule.funcrefSlotsOf, filled once by funcrefsOnce. It is the memory right below
+		// opaque, in the same allocation, and the record of slot i ends where the one of slot i-1
+		// begins, slot 0's at opaque itself: see newModuleContext and localFuncref.
+		funcrefs     []byte
 		funcrefsOnce sync.Once
 		// localFunctionInstances is the head of the fallback ref.func memo list, used only for an
 		// index the module never declared a slot for. See localFuncref; a module that never
@@ -74,12 +76,12 @@ type (
 	// 	    importedFunctions                         [# of importedFunctions]functionInstance
 	//      importedGlobals                           []ImportedGlobal       (optional)
 	//      localGlobals                              []Global               (optional)
-	//      typeIDsBegin                              &wasm.ModuleInstance.TypeIDs[0]  (optional)
 	//      tables                                    []*wasm.TableInstance  (optional)
 	// 	    beforeListenerTrampolines1stElement       **byte                 (optional)
 	// 	    afterListenerTrampolines1stElement        **byte                 (optional)
 	//      dataInstances1stElement                   []wasm.DataInstance    (optional)
 	//      elementInstances1stElement                []wasm.ElementInstance (optional)
+	//      typeIDs                                   [# of types]wasm.FunctionTypeID, a copy of wasm.ModuleInstance.TypeIDs (optional)
 	// 	}
 	//
 	//  // memoryRecord is one per entry in the module's memory index space
@@ -119,6 +121,47 @@ func newAlignedOpaque(size int) moduleContextOpaque {
 	return buf
 }
 
+// moduleContextLine is the size of a line of cache, which newModuleContext lays a module context out
+// against.
+const moduleContextLine = 64
+
+// moduleContextLead is where in a line of cache a module context begins: half way, so that the line
+// holds the functionInstance record of funcref slot 0, which ends where the context begins, and the
+// context's first 32 bytes, and the line after it the context's next 64.
+const moduleContextLead = 32
+
+// newModuleContext allocates the opaque module context of an instance, size bytes, and right below
+// it, in the same allocation, room for funcrefs functionInstance records (see moduleEngine.funcrefs).
+//
+// An indirect call reads the callee's record (its code, its module context, its type), and the callee
+// then reads its module context: for a module that is one small function entered through a table,
+// over and over, as a block of translated code is, those were two allocations and so three lines of
+// cache per entry, wherever the allocator put them, and with enough such modules live each of them a
+// miss. Here the record and the head of the context share one line, which the caller's read of the
+// record brings in for the callee, and the rest of a context of up to 96 bytes is the line after it.
+// Measured with a thousand such modules live, on top of code that is packed (see
+// platform.AllocCodeSegment): 5% of the processor time of a loop in an emulated interpreter.
+//
+// The context is aligned to 16 bytes, as newAlignedOpaque's is.
+func newModuleContext(size, funcrefs int) (opaque moduleContextOpaque, records []byte) {
+	if size%16 != 0 {
+		panic("size must be a multiple of 16")
+	}
+	lead := funcrefs * nativeapi.FunctionInstanceSize
+	buf := make([]byte, lead+size+moduleContextLine)
+	// The first place for the context that is moduleContextLead into a line.
+	at := uintptr(unsafe.Pointer(unsafe.SliceData(buf))) + uintptr(lead)
+	skip := int((moduleContextLead - at%moduleContextLine + moduleContextLine) % moduleContextLine)
+	buf = buf[skip:]
+	return moduleContextOpaque(buf[lead : lead+size : lead+size]), buf[:lead:lead]
+}
+
+// funcrefRecord returns the functionInstance record of a funcref slot. See moduleEngine.funcrefs.
+func (m *moduleEngine) funcrefRecord(slot uint32) []byte {
+	end := len(m.funcrefs) - int(slot)*nativeapi.FunctionInstanceSize
+	return m.funcrefs[end-nativeapi.FunctionInstanceSize : end : end]
+}
+
 func (m *moduleEngine) setupOpaque() {
 	inst := m.module
 	offsets := &m.parent.offsets
@@ -155,13 +198,15 @@ func (m *moduleEngine) setupOpaque() {
 		}
 	}
 
-	if tableOffset := offsets.TablesBegin; tableOffset >= 0 {
-		// First we write the first element's address of typeIDs.
-		if len(inst.TypeIDs) > 0 {
-			binary.LittleEndian.PutUint64(opaque[offsets.TypeIDs1stElement:], uint64(uintptr(unsafe.Pointer(&inst.TypeIDs[0]))))
+	if offsets.TypeIDsBegin >= 0 {
+		// The type IDs do not change once the instance has them: the type check of an indirect call
+		// reads its entry here. See nativeapi.ModuleContextOffsetData.TypeIDsBegin.
+		for i, id := range inst.TypeIDs {
+			binary.LittleEndian.PutUint32(opaque[offsets.TypeIDOffset(wasm.Index(i)):], uint32(id))
 		}
+	}
 
-		// Then we write the table addresses.
+	if tableOffset := offsets.TablesBegin; tableOffset >= 0 {
 		for _, table := range inst.Tables {
 			binary.LittleEndian.PutUint64(opaque[tableOffset:], uint64(uintptr(unsafe.Pointer(table))))
 			tableOffset += 8
@@ -434,29 +479,33 @@ func (m *moduleEngine) FunctionInstanceReference(funcIndex wasm.Index) wasm.Refe
 // via the fallback list below. That list is never the quadratic case: it only ever sees indexes the
 // dense table did not claim.
 func (m *moduleEngine) localFuncref(funcIndex wasm.Index) wasm.Reference {
-	if slot, ok := m.parent.funcrefSlotsOf()[funcIndex]; ok {
+	// An engine built without the records (a test's, by hand) has no slot to give: the list serves.
+	if slot, ok := m.parent.funcrefSlotsOf()[funcIndex]; ok && (int(slot)+1)*nativeapi.FunctionInstanceSize <= len(m.funcrefs) {
 		m.funcrefsOnce.Do(m.buildFuncrefs)
-		return wasm.Reference(uintptr(unsafe.Pointer(&m.funcrefs[slot])))
+		return wasm.Reference(uintptr(unsafe.Pointer(unsafe.SliceData(m.funcrefRecord(slot)))))
 	}
 	return m.localFuncrefSlow(funcIndex)
 }
 
 // buildFuncrefs fills every declared slot at once. Instantiation asks for all of them in a row, so
 // filling on demand would only add a per-slot published-yet check to the same total work.
+//
+// The records are bytes, as the rest of the allocation they are in (see newModuleContext), so the
+// collector does not see the two pointers of each. It does not have to: the code is not Go's memory,
+// and the module context is this engine's opaque, which the engine holds.
 func (m *moduleEngine) buildFuncrefs() {
 	p, src := m.parent, m.module.Source
-	slots := p.funcrefSlotsOf()
-	fis := make([]functionInstance, len(slots))
-	for funcIndex, slot := range slots {
+	for funcIndex, slot := range p.funcrefSlotsOf() {
 		localIndex := funcIndex - src.ImportFunctionCount
-		fis[slot] = functionInstance{
-			executable:             &p.executable[p.functionOffsets[localIndex]],
-			moduleContextOpaquePtr: m.opaquePtr,
-			typeID:                 m.module.TypeIDs[src.FunctionSection[localIndex]],
-			indexInModule:          funcIndex,
-		}
+		rec := m.funcrefRecord(slot)
+		binary.LittleEndian.PutUint64(rec[nativeapi.FunctionInstanceExecutableOffset:],
+			uint64(uintptr(unsafe.Pointer(&p.executable[p.functionOffsets[localIndex]]))))
+		binary.LittleEndian.PutUint64(rec[nativeapi.FunctionInstanceModuleContextOpaquePtrOffset:],
+			uint64(uintptr(unsafe.Pointer(m.opaquePtr))))
+		binary.LittleEndian.PutUint32(rec[nativeapi.FunctionInstanceTypeIDOffset:],
+			uint32(m.module.TypeIDs[src.FunctionSection[localIndex]]))
+		binary.LittleEndian.PutUint32(rec[nativeapi.FunctionInstanceIndexInModuleOffset:], funcIndex)
 	}
-	m.funcrefs = fis
 }
 
 // localFuncrefSlow is the pre-table memo, kept for indexes the module declared no slot for.

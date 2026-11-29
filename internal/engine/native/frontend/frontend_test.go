@@ -1839,7 +1839,7 @@ blk1: () <-- (blk0)
 	Jump blk2
 
 blk2: () <-- (blk0,blk1)
-	v4:i64 = Load v1, 0x10
+	v4:i64 = Load v1, 0x8
 	v5:i32 = Load v4, 0x8
 	v6:i32 = Icmp ge_u, v2, v5
 	ExitIfTrue v6, v0, table_out_of_bounds
@@ -1852,15 +1852,14 @@ blk2: () <-- (blk0,blk1)
 	v13:i32 = Icmp eq, v11, v12
 	ExitIfTrue v13, v0, indirect_call_null_pointer
 	v14:i32 = Load v11, 0x10
-	v15:i64 = Load v1, 0x8
-	v16:i32 = Load v15, 0x8
-	v17:i32 = Icmp neq, v14, v16
-	ExitIfTrue v17, v0, indirect_call_type_mismatch
-	v18:i64 = Load v11, 0x0
+	v15:i32 = Load v1, 0x28
+	v16:i32 = Icmp neq, v14, v15
+	ExitIfTrue v16, v0, indirect_call_type_mismatch
+	v17:i64 = Load v11, 0x0
 	Store v1, v0, 0x8
-	v19:i64 = Load v11, 0x8
-	v20:i32 = CallIndirect v18:sig2, v0, v19
-	Jump blk_ret, v20
+	v18:i64 = Load v11, 0x8
+	v19:i32 = CallIndirect v17:sig2, v0, v18
+	Jump blk_ret, v19
 `,
 		},
 		{

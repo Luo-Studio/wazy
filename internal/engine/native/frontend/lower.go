@@ -4478,14 +4478,11 @@ func (c *Compiler) prepareCallIndirect(typeIndex, tableIndex uint32) (ssa.Value,
 	builder.InsertInstruction(loadTypeID)
 	actualTypeID := loadTypeID.Return()
 
-	// Next, we load the expected TypeID:
-	loadTypeIDsBegin := builder.AllocateInstruction()
-	loadTypeIDsBegin.AsLoad(c.moduleCtxPtrValue, c.offset.TypeIDs1stElement.U32(), ssa.TypeI64)
-	builder.InsertInstruction(loadTypeIDsBegin)
-	typeIDsBegin := loadTypeIDsBegin.Return()
-
+	// Next, we load the expected TypeID, which the module context holds itself: one load off the
+	// context, where a pointer to the instance's TypeIDs made it two, the second from an allocation of
+	// its own that nothing else here touches.
 	loadExpectedTypeID := builder.AllocateInstruction()
-	loadExpectedTypeID.AsLoad(typeIDsBegin, uint32(typeIndex)*4 /* size of wasm.FunctionTypeID */, ssa.TypeI32)
+	loadExpectedTypeID.AsLoad(c.moduleCtxPtrValue, c.offset.TypeIDOffset(typeIndex).U32(), ssa.TypeI32)
 	builder.InsertInstruction(loadExpectedTypeID)
 	expectedTypeID := loadExpectedTypeID.Return()
 

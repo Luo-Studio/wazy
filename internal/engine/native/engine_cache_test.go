@@ -172,7 +172,7 @@ func TestDeserializeCompiledModule(t *testing.T) {
 				[]byte(testVersion),
 				u32.LeBytes(1), // number of functions.
 			),
-			expErr: "compilationcache: invalid magic number: got NATIV5 but want abcdef",
+			expErr: "compilationcache: invalid magic number: got NATIV6 but want abcdef",
 		},
 		{
 			name: "version mismatch",

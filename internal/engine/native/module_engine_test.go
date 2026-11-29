@@ -1,12 +1,14 @@
 package native
 
 import (
+	"context"
 	"encoding/binary"
 	"runtime"
 	"strconv"
 	"testing"
 	"unsafe"
 
+	"github.com/samyfodil/wazy/api"
 	"github.com/samyfodil/wazy/internal/engine/native/nativeapi"
 	"github.com/samyfodil/wazy/internal/testing/require"
 	"github.com/samyfodil/wazy/internal/wasm"
@@ -51,6 +53,7 @@ func TestModuleEngine_setupOpaque(t *testing.T) {
 				MemoriesBegin:                       -1,
 				ImportedFunctionsBegin:              -1,
 				GlobalsBegin:                        30,
+				TypeIDsBegin:                        400,
 				TablesBegin:                         100,
 				BeforeListenerTrampolines1stElement: 200,
 				AfterListenerTrampolines1stElement:  208,
@@ -127,9 +130,9 @@ func TestModuleEngine_setupOpaque(t *testing.T) {
 				}
 			}
 			if tc.offset.TablesBegin >= 0 {
-				typeIDsPtr := uintptr(binary.LittleEndian.Uint64(m.opaque[int(tc.offset.TypeIDs1stElement):]))
-				expPtr := uintptr(unsafe.Pointer(&tc.m.TypeIDs[0]))
-				require.Equal(t, expPtr, typeIDsPtr)
+				for i, id := range tc.m.TypeIDs {
+					require.Equal(t, uint32(id), binary.LittleEndian.Uint32(m.opaque[int(tc.offset.TypeIDOffset(wasm.Index(i))):]))
+				}
 
 				for i, table := range tc.m.Tables {
 					actualPtr := uintptr(binary.LittleEndian.Uint64(m.opaque[int(tc.offset.TablesBegin)+8*i:]))
@@ -389,6 +392,7 @@ func Test_functionInstance_offsets(t *testing.T) {
 	require.Equal(t, nativeapi.FunctionInstanceExecutableOffset, int(unsafe.Offsetof(fi.executable)))
 	require.Equal(t, nativeapi.FunctionInstanceModuleContextOpaquePtrOffset, int(unsafe.Offsetof(fi.moduleContextOpaquePtr)))
 	require.Equal(t, nativeapi.FunctionInstanceTypeIDOffset, int(unsafe.Offsetof(fi.typeID)))
+	require.Equal(t, nativeapi.FunctionInstanceIndexInModuleOffset, int(unsafe.Offsetof(fi.indexInModule)))
 
 	m := nativeapi.ModuleContextOffsetData{ImportedFunctionsBegin: 100}
 	ptr, moduleCtx, typeID := m.ImportedFunctionOffset(10)
@@ -404,4 +408,179 @@ func Test_newAlignedOpaque(t *testing.T) {
 		require.Equal(t, s, len(buf))
 		require.Equal(t, 0, int(uintptr(unsafe.Pointer(&buf[0]))&15))
 	}
+}
+
+// Test_newModuleContext checks where a module context and its funcref records are in memory: the
+// context is aligned as globals need it, the records end where it begins, and the record of slot 0
+// shares a line of cache with the first 32 bytes of the context.
+func Test_newModuleContext(t *testing.T) {
+	const line = 64
+	for _, funcrefs := range []int{0, 1, 2, 3, 100} {
+		for i := 0; i < 50; i++ {
+			size := 16 * (i + 1)
+			opaque, records := newModuleContext(size, funcrefs)
+			require.Equal(t, size, len(opaque))
+			at := uintptr(unsafe.Pointer(&opaque[0]))
+			require.Equal(t, 0, int(at%16))
+			require.Equal(t, 32, int(at%line))
+			require.Equal(t, funcrefs*nativeapi.FunctionInstanceSize, len(records))
+			if funcrefs == 0 {
+				continue
+			}
+			// The records are the memory right below the context, in the same allocation.
+			require.Equal(t, at, uintptr(unsafe.Pointer(&records[0]))+uintptr(len(records)))
+			m := &moduleEngine{opaque: opaque, opaquePtr: &opaque[0], funcrefs: records}
+			for slot := 0; slot < funcrefs; slot++ {
+				rec := m.funcrefRecord(uint32(slot))
+				require.Equal(t, nativeapi.FunctionInstanceSize, len(rec))
+				require.Equal(t, at-uintptr((slot+1)*nativeapi.FunctionInstanceSize), uintptr(unsafe.Pointer(&rec[0])))
+			}
+			rec := m.funcrefRecord(0)
+			require.Equal(t, (at+31)/line, uintptr(unsafe.Pointer(&rec[0]))/line)
+			// All of it is the collector's to keep while the context is reachable.
+			for j := range records {
+				records[j] = 0xa5
+			}
+			for j := range opaque {
+				opaque[j] = 0x5a
+			}
+		}
+	}
+}
+
+// TestModuleEngine_localFuncref checks the funcref of a local function: a record below the module
+// context for a function that an export or an element segment names, the same one each time, with
+// the function's code, context, type and index; and a node of the list for any other function, or
+// when the engine was built without records.
+func TestModuleEngine_localFuncref(t *testing.T) {
+	src := &wasm.Module{
+		ImportFunctionCount: 2,
+		FunctionSection:     []wasm.Index{3, 1, 2, 0},
+		ExportSection: []wasm.Export{
+			{Type: wasm.ExternTypeFunc, Index: 4},
+			{Type: wasm.ExternTypeFunc, Index: 2},
+			{Type: wasm.ExternTypeFunc, Index: 1}, // An imported one has no slot.
+		},
+	}
+	code := make([]byte, 400)
+	cm := &compiledModule{module: src, executables: &executables{executable: code}, functionOffsets: []int{0, 100, 200, 300}}
+	slots := cm.funcrefSlotsOf()
+	require.Equal(t, 2, len(slots))
+	inst := &wasm.ModuleInstance{Source: src, TypeIDs: []wasm.FunctionTypeID{70, 71, 72, 73}}
+
+	check := func(t *testing.T, m *moduleEngine, funcIndex wasm.Index) *functionInstance {
+		ref := m.FunctionInstanceReference(funcIndex)
+		require.Equal(t, ref, m.FunctionInstanceReference(funcIndex))
+		fi := nativeapi.PtrFromUintptr[functionInstance](uintptr(ref))
+		local := funcIndex - src.ImportFunctionCount
+		require.Equal(t, &code[cm.functionOffsets[local]], fi.executable)
+		require.Equal(t, m.opaquePtr, fi.moduleContextOpaquePtr)
+		require.Equal(t, inst.TypeIDs[src.FunctionSection[local]], fi.typeID)
+		require.Equal(t, funcIndex, fi.indexInModule)
+		require.Equal(t, inst.TypeIDs[src.FunctionSection[local]], m.TypeIDOfReference(ref))
+		require.True(t, m.ReferencesInstance(ref))
+		return fi
+	}
+	below := func(m *moduleEngine, fi *functionInstance) int {
+		return int(uintptr(unsafe.Pointer(m.opaquePtr)) - uintptr(unsafe.Pointer(fi)))
+	}
+
+	t.Run("records", func(t *testing.T) {
+		m := &moduleEngine{parent: cm, module: inst}
+		m.opaque, m.funcrefs = newModuleContext(64, len(slots))
+		m.opaquePtr = &m.opaque[0]
+		for funcIndex, slot := range slots {
+			fi := check(t, m, funcIndex)
+			require.Equal(t, int(slot+1)*nativeapi.FunctionInstanceSize, below(m, fi))
+		}
+		// Function 3 is in no export: its funcref is a node of the list, elsewhere.
+		fi := check(t, m, 3)
+		if d := below(m, fi); d > 0 && d <= len(m.funcrefs) {
+			t.Fatalf("the funcref of a function without a slot is %d bytes below the context", d)
+		}
+		runtime.KeepAlive(m)
+	})
+	t.Run("no records", func(t *testing.T) {
+		m := &moduleEngine{parent: cm, module: inst, opaque: make([]byte, 64)}
+		m.opaquePtr = &m.opaque[0]
+		for funcIndex := wasm.Index(2); funcIndex < 6; funcIndex++ {
+			check(t, m, funcIndex)
+		}
+		runtime.KeepAlive(m)
+	})
+}
+
+// The engine of an instance has the records of the module's funcrefs right below its module context,
+// and the context half way into a line of cache: an indirect call to the function of a module that is
+// one function reads one line for the function's record and the head of its context. See
+// newModuleContext.
+func TestEngine_NewModuleEngine_funcrefBesideContext(t *testing.T) {
+	ctx := context.Background()
+	e := NewEngine(ctx, 0, nil).(*engine)
+	m := &wasm.Module{
+		TypeSection:     []wasm.FunctionType{{}},
+		FunctionSection: []wasm.Index{0},
+		CodeSection:     []wasm.Code{{Body: []byte{wasm.OpcodeEnd}}},
+		ExportSection:   []wasm.Export{{Name: "f", Type: wasm.ExternTypeFunc, Index: 0}},
+		TableSection:    make([]wasm.Table, 1),
+		ID:              wasm.ModuleID{0xf1},
+	}
+	m.BuildMemoryDefinitions()
+	require.NoError(t, e.CompileModule(ctx, m, nil))
+	inst := &wasm.ModuleInstance{Source: m, TypeIDs: []wasm.FunctionTypeID{7}}
+	me, err := e.NewModuleEngine(m, inst)
+	require.NoError(t, err)
+	eng := me.(*moduleEngine)
+
+	at := uintptr(unsafe.Pointer(eng.opaquePtr))
+	require.Equal(t, moduleContextLead, int(at%moduleContextLine))
+	ref := eng.FunctionInstanceReference(0)
+	require.Equal(t, at-nativeapi.FunctionInstanceSize, uintptr(ref))
+	fi := nativeapi.PtrFromUintptr[functionInstance](uintptr(ref))
+	require.Equal(t, eng.opaquePtr, fi.moduleContextOpaquePtr)
+	require.Equal(t, &eng.parent.executable[eng.parent.functionOffsets[0]], fi.executable)
+	require.Equal(t, wasm.FunctionTypeID(7), fi.typeID)
+
+	// The type ID that the module's own indirect calls compare against is in the context.
+	eng.setupOpaque()
+	require.Equal(t, uint32(7), binary.LittleEndian.Uint32(eng.opaque[eng.parent.offsets.TypeIDOffset(0):]))
+	runtime.KeepAlive(eng)
+}
+
+// A host module's funcrefs have records too, one for each function it exports: the list that serves
+// a function without one is searched from its head for every reference taken.
+func TestEngine_NewModuleEngine_hostModuleFuncrefs(t *testing.T) {
+	ctx := context.Background()
+	e := NewEngine(ctx, 0, nil).(*engine)
+	fn := func(context.Context, []uint64) {}
+	m, err := wasm.NewHostModule("env", []string{"a", "b", "c"}, map[string]*wasm.HostFunc{
+		"a": {ExportName: "a", Code: wasm.Code{GoFunc: api.GoFunc(fn)}},
+		"b": {ExportName: "b", Code: wasm.Code{GoFunc: api.GoFunc(fn)}},
+		"c": {ExportName: "c", Code: wasm.Code{GoFunc: api.GoFunc(fn)}},
+	}, nil, api.CoreFeaturesV2)
+	require.NoError(t, err)
+	m.ID = wasm.ModuleID{0xf2}
+	require.NoError(t, e.CompileModule(ctx, m, nil))
+	inst := &wasm.ModuleInstance{Source: m, TypeIDs: []wasm.FunctionTypeID{9}}
+	me, err := e.NewModuleEngine(m, inst)
+	require.NoError(t, err)
+	eng := me.(*moduleEngine)
+	require.Equal(t, 3*nativeapi.FunctionInstanceSize, len(eng.funcrefs))
+
+	lo := uintptr(unsafe.Pointer(&eng.funcrefs[0]))
+	seen := map[wasm.Reference]bool{}
+	for funcIndex := wasm.Index(0); funcIndex < 3; funcIndex++ {
+		ref := eng.FunctionInstanceReference(funcIndex)
+		require.Equal(t, ref, eng.FunctionInstanceReference(funcIndex))
+		require.False(t, seen[ref])
+		seen[ref] = true
+		require.True(t, uintptr(ref) >= lo && uintptr(ref) < lo+uintptr(len(eng.funcrefs)))
+		fi := nativeapi.PtrFromUintptr[functionInstance](uintptr(ref))
+		require.Equal(t, eng.opaquePtr, fi.moduleContextOpaquePtr)
+		require.Equal(t, &eng.parent.executable[eng.parent.functionOffsets[funcIndex]], fi.executable)
+		require.Equal(t, wasm.FunctionTypeID(9), fi.typeID)
+		require.Equal(t, funcIndex, fi.indexInModule)
+	}
+	require.Nil(t, eng.localFunctionInstances.Load())
+	runtime.KeepAlive(eng)
 }

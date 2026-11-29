@@ -1024,11 +1024,13 @@ func (e *engine) NewModuleEngine(m *wasm.Module, mi *wasm.ModuleInstance) (wasm.
 	if m.IsHostModule {
 		me.opaque = buildHostModuleOpaque(m, compiled.listeners)
 		me.opaquePtr = &me.opaque[0]
+		// A host module's context is not one that code compiled from Wasm reads: the records of its
+		// funcrefs are an allocation of their own.
+		me.funcrefs = make([]byte, len(compiled.funcrefSlotsOf())*nativeapi.FunctionInstanceSize)
 	} else {
 		if size := compiled.offsets.TotalSize; size != 0 {
-			opaque := newAlignedOpaque(size)
-			me.opaque = opaque
-			me.opaquePtr = &opaque[0]
+			me.opaque, me.funcrefs = newModuleContext(size, len(compiled.funcrefSlotsOf()))
+			me.opaquePtr = &me.opaque[0]
 		}
 	}
 	return me, nil
