@@ -2204,24 +2204,10 @@ L0 (SSA Block: blk0):
 L9 (SSA Block: blk9):
 L2 (SSA Block: blk2):
 	cmpl $0, %ecx
-	jnz L4
-L3 (SSA Block: blk3):
-	movl %edi, %eax
-	popq %rdx
-	movq %rbp, %rsp
-	popq %rbp
-	ret
+	jz L3
 L4 (SSA Block: blk4):
 	cmpl $1, %ecx
-	jnz L7
-L6 (SSA Block: blk6):
-L8 (SSA Block: blk8):
-	movl %esi, %eax
-L5 (SSA Block: blk5):
-	popq %rdx
-	movq %rbp, %rsp
-	popq %rbp
-	ret
+	jz L6
 L7 (SSA Block: blk7):
 	sub $1, %ecx
 	lea (%rdi,%rsi,1), %edx
@@ -2234,32 +2220,34 @@ L7 (SSA Block: blk7):
 L1 (SSA Block: blk1):
 	yield *88(%rax)
 	jmp L2
+L3 (SSA Block: blk3):
+	movl %edi, %eax
+L5 (SSA Block: blk5):
+	popq %rdx
+	movq %rbp, %rsp
+	popq %rbp
+	ret
+L6 (SSA Block: blk6):
+L8 (SSA Block: blk8):
+	movl %esi, %eax
+	popq %rdx
+	movq %rbp, %rsp
+	popq %rbp
+	ret
 `,
 			afterFinalizeARM64: `
 L0 (SSA Block: blk0):
 	stp x30, xzr, [sp, #-0x10]!
 	str xzr, [sp, #-0x10]!
 	ldr x8, [x21]
-	tbnz x8, #63, #0x50 (L1)
+	tbnz x8, #63, #0x30 (L1)
 L9 (SSA Block: blk9):
 L2 (SSA Block: blk2):
 	subs wzr, w2, #0x0
-	b.ne #0x14, (L4)
-L3 (SSA Block: blk3):
-	mov x0, x3
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
+	b.eq #0x3c, (L3)
 L4 (SSA Block: blk4):
 	subs wzr, w2, #0x1
-	b.ne #0x14, (L7)
-L6 (SSA Block: blk6):
-L8 (SSA Block: blk8):
-	mov x0, x4
-L5 (SSA Block: blk5):
-	add sp, sp, #0x10
-	ldr x30, [sp], #0x10
-	ret
+	b.eq #0x44, (L6)
 L7 (SSA Block: blk7):
 	sub w2, w2, #0x1
 	add w8, w3, w4
@@ -2270,7 +2258,19 @@ L7 (SSA Block: blk7):
 	b f0
 L1 (SSA Block: blk1):
 	yield x0
-	b #-0x5c (L2)
+	b #-0x3c (L2)
+L3 (SSA Block: blk3):
+	mov x0, x3
+L5 (SSA Block: blk5):
+	add sp, sp, #0x10
+	ldr x30, [sp], #0x10
+	ret
+L6 (SSA Block: blk6):
+L8 (SSA Block: blk8):
+	mov x0, x4
+	add sp, sp, #0x10
+	ldr x30, [sp], #0x10
+	ret
 `,
 		},
 		{

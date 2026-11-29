@@ -21,7 +21,8 @@ import (
 // Currently, we just place blocks using the DFS reverse post-order of the dominator tree with the heuristics:
 //  1. a split edge trampoline towards a loop header will be placed as a fallthrough.
 //  2. we invert the brz and brnz if it makes the fallthrough more likely.
-//  3. the blocks a branch hint says are rarely reached go after all the others (see moveColdBlocksLast).
+//  3. the blocks a branch hint says are rarely reached go after all the others (see moveColdBlocksLast), and so
+//     do, in a function that makes tail calls, the paths that can only return (see markExitPathsUnlikely).
 //
 // The second heuristic is done in maybeInvertBranches function.
 func passLayoutBlocks(b *builder) {
@@ -29,6 +30,14 @@ func passLayoutBlocks(b *builder) {
 	// so we store the currently existing basic blocks in nonSplitBlocks temporarily.
 	// That way we can iterate over the original basic blocks while appending new ones into reversePostOrderedBasicBlocks.
 	nonSplitBlocks := b.blkStack[:0]
+	if b.unlikelyEdges || b.tailCalls > 0 {
+		// The layout then follows the unlikely edges instead of the sorted reverse post-order, which is
+		// what puts the slow path of a preemption check last otherwise (see sortBlocks).
+		b.markYieldsUnlikely()
+	}
+	if b.tailCalls > 0 {
+		b.markExitPathsUnlikely()
+	}
 	if b.unlikelyEdges {
 		for _, blk := range b.reversePostOrderedBasicBlocks {
 			if blk.Valid() {
@@ -57,7 +66,8 @@ func passLayoutBlocks(b *builder) {
 	// Reset the order slice since we update on the fly by splitting critical edges.
 	b.reversePostOrderedBasicBlocks = b.reversePostOrderedBasicBlocks[:0]
 	uninsertedTrampolines := b.blkStack2[:0]
-	for _, blk := range nonSplitBlocks {
+	coldTrampolines := b.coldTrampolines[:0]
+	for bi, blk := range nonSplitBlocks {
 		for i := range blk.preds {
 			if pred := blk.preds[i].blk; pred.visited == visitedPendingTrampoline {
 				// Split edge trampolines must come before the destination.
@@ -115,7 +125,13 @@ func passLayoutBlocks(b *builder) {
 			}
 
 			fallthroughBranch := blk.currentInstr
-			if fallthroughBranch.opcode == OpcodeJump && BasicBlockID(fallthroughBranch.rValue) == trampoline.id {
+			if fallthroughBranch.opcode == OpcodeJump && BasicBlockID(fallthroughBranch.rValue) == trampoline.id &&
+				succ == blk.unlikelySucc && bi+1 < len(nonSplitBlocks) && invertTowardsColdTrampoline(blk, trampoline, nonSplitBlocks[bi+1]) {
+				// The rarely taken edge got the conditional branch, so the next block is the fallthrough and the
+				// trampoline goes after everything else.
+				trampoline.visited = 1 // mark as inserted.
+				coldTrampolines = append(coldTrampolines, trampoline)
+			} else if fallthroughBranch.opcode == OpcodeJump && BasicBlockID(fallthroughBranch.rValue) == trampoline.id {
 				// This can be lowered as fallthrough at the end of the block.
 				b.reversePostOrderedBasicBlocks = append(b.reversePostOrderedBasicBlocks, trampoline)
 				trampoline.visited = 1 // mark as inserted.
@@ -134,6 +150,9 @@ func passLayoutBlocks(b *builder) {
 		}
 		uninsertedTrampolines = uninsertedTrampolines[:0] // Reuse the stack for the next block.
 	}
+
+	b.reversePostOrderedBasicBlocks = append(b.reversePostOrderedBasicBlocks, coldTrampolines...)
+	b.coldTrampolines = coldTrampolines[:0]
 
 	if nativeapi.SSALoggingEnabled {
 		var bs []string
@@ -154,6 +173,84 @@ func passLayoutBlocks(b *builder) {
 
 	// Reuse the stack for the next iteration.
 	b.blkStack2 = uninsertedTrampolines[:0]
+}
+
+// markYieldsUnlikely marks the edges into the slow paths of preemption checks as MarkUnlikelyEdge does, unless
+// a branch hint already gave the block an unlikely successor.
+func (b *builder) markYieldsUnlikely() {
+	for _, blk := range b.reversePostOrderedBasicBlocks {
+		if !blk.Valid() || blk.unlikelySucc != nil || len(blk.success) != 2 || blk.currentInstr.opcode == OpcodeBrTable {
+			continue
+		}
+		s0, s1 := blk.success[0], blk.success[1]
+		switch {
+		case s0.Valid() && s0.yields() && !s1.yields():
+			b.MarkUnlikelyEdge(blk, s0)
+		case s1.Valid() && s1.yields() && !s0.yields():
+			b.MarkUnlikelyEdge(blk, s1)
+		}
+	}
+}
+
+// markExitPathsUnlikely marks, in a function that makes tail calls, the edges from the blocks that can still
+// reach a tail call or a loop into the blocks that cannot, as MarkUnlikelyEdge does. A block a branch hint
+// already gave an unlikely successor keeps it.
+//
+// A function that hands control on by tail calls, such as a block of guest code that an emulator compiled and
+// chained to the next one, mostly leaves that way; a path that can only return goes back to its caller, which
+// is rare there (a miss of a lookup, an exit to the emulator). Placing those paths after all the others keeps the
+// path that runs in fewer lines of code and makes its conditional branches fall through. A path that can enter
+// a loop is never treated as cold, nor is a function whose entry cannot reach a tail call. Only the layout
+// changes, never what the code does.
+func (b *builder) markExitPathsUnlikely() {
+	n := b.basicBlocksPool.Allocated()
+	if cap(b.layoutSeen) < n {
+		b.layoutSeen = make([]bool, n)
+	}
+	hot := b.layoutSeen[:n]
+	clear(hot)
+	work := b.blkStack3[:0]
+	for _, blk := range b.reversePostOrderedBasicBlocks {
+		if !blk.Valid() {
+			continue
+		}
+		mark := blk.loopHeader
+		for instr := blk.rootInstr; !mark && instr != nil; instr = instr.next {
+			mark = instr.opcode == OpcodeTailCallReturnCall || instr.opcode == OpcodeTailCallReturnCallIndirect
+		}
+		if mark {
+			hot[blk.id] = true
+			work = append(work, blk)
+		}
+	}
+	for len(work) > 0 {
+		blk := work[len(work)-1]
+		work = work[:len(work)-1]
+		for i := range blk.preds {
+			if pred := blk.preds[i].blk; pred.Valid() && !hot[pred.id] {
+				hot[pred.id] = true
+				work = append(work, pred)
+			}
+		}
+	}
+	b.blkStack3 = work[:0]
+	if !hot[b.entryBlk().id] {
+		return
+	}
+	for _, blk := range b.reversePostOrderedBasicBlocks {
+		if !blk.Valid() || !hot[blk.id] || blk.unlikelySucc != nil || len(blk.success) != 2 || blk.currentInstr.opcode == OpcodeBrTable {
+			continue
+		}
+		s0, s1 := blk.success[0], blk.success[1]
+		h0 := s0.ReturnBlock() || !s0.Valid() || hot[s0.id]
+		h1 := s1.ReturnBlock() || !s1.Valid() || hot[s1.id]
+		switch {
+		case h0 && !h1:
+			b.MarkUnlikelyEdge(blk, s1)
+		case h1 && !h0:
+			b.MarkUnlikelyEdge(blk, s0)
+		}
+	}
 }
 
 // visitedPendingTrampoline is basicBlock.visited for a split edge trampoline waiting to be placed before its
@@ -314,6 +411,34 @@ invert:
 			now.ID(), fallthroughTarget.ID(), now.ID(), condTarget.ID())
 	}
 
+	return true
+}
+
+// invertTowardsColdTrampoline makes the conditional branch of now take the edge to trampoline, the split edge
+// that the unconditional branch took to a successor a hint marks unlikely, when the conditional branch goes to
+// next, the block laid out after now, without arguments. Then next is the fallthrough. Returns whether it did.
+func invertTowardsColdTrampoline(now, trampoline, next *basicBlock) bool {
+	jump := now.currentInstr
+	condBranch := jump.prev
+	if condBranch == nil || (condBranch.opcode != OpcodeBrz && condBranch.opcode != OpcodeBrnz) ||
+		len(condBranch.vs.View()) != 0 || len(jump.vs.View()) != 0 || BasicBlockID(condBranch.rValue) != next.id || next == trampoline {
+		return false
+	}
+	for i := range next.preds {
+		if pred := &next.preds[i]; pred.branch == condBranch {
+			pred.branch = jump
+			break
+		}
+	}
+	for i := range trampoline.preds {
+		if pred := &trampoline.preds[i]; pred.branch == jump {
+			pred.branch = condBranch
+			break
+		}
+	}
+	condBranch.InvertBrx()
+	condBranch.rValue = Value(trampoline.ID())
+	jump.rValue = Value(next.ID())
 	return true
 }
 

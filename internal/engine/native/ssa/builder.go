@@ -229,6 +229,8 @@ type builder struct {
 	layoutSeen    []bool
 	layoutStack   []layoutFrame
 	blkStack3     []*basicBlock
+	// coldTrampolines is passLayoutBlocks' scratch for the split edges it places last.
+	coldTrampolines []*basicBlock
 
 	// nextValueID is used by builder.AllocateValue.
 	nextValueID ValueID
@@ -256,6 +258,8 @@ type builder struct {
 	boundsMoves []*Instruction
 	// imuls counts the multiplications the function was built with. See passLinearFormOpt.
 	imuls int
+	// tailCalls counts the tail calls the function was built with. See markExitPathsUnlikely.
+	tailCalls int
 	// linearMark, linearStamp, linearBlockStamp and linearTerms are passLinearFormOpt's.
 	linearMark                    []linearMark
 	linearStamp, linearBlockStamp int32
@@ -385,6 +389,7 @@ func (b *builder) Init(s *Signature) {
 	b.vecPrograms = b.vecPrograms[:0]
 	b.nextVariable = 0
 	b.imuls = 0
+	b.tailCalls = 0
 	b.currentSignature = s
 	b.zeros = [typeEnd]Value{ValueInvalid, ValueInvalid, ValueInvalid, ValueInvalid, ValueInvalid, ValueInvalid}
 	resetBasicBlock(b.returnBlk)
@@ -543,8 +548,11 @@ func (b *builder) InsertInstruction(instr *Instruction) {
 		}
 	}
 	b.currentBB.insertInstruction(b, instr)
-	if instr.opcode == OpcodeImul {
+	switch instr.opcode {
+	case OpcodeImul:
 		b.imuls++
+	case OpcodeTailCallReturnCall, OpcodeTailCallReturnCallIndirect:
+		b.tailCalls++
 	}
 
 	if l := b.currentSourceOffset; l.Valid() {

@@ -841,3 +841,164 @@ func TestBuilder_predInfoOf(t *testing.T) {
 		})
 	}
 }
+
+// TestBuilder_LayoutBlocks_exitPathsCold checks markExitPathsUnlikely: in a function that makes tail calls, the
+// paths that can only return go after the rest, and the branches into them become the taken ones.
+func TestBuilder_LayoutBlocks_exitPathsCold(t *testing.T) {
+	sig := &Signature{}
+	jump := func(b *builder, src, dst *basicBlock, args ...Value) {
+		b.SetCurrentBlock(src)
+		vs := b.varLengthPool.Allocate(len(args))
+		for _, a := range args {
+			vs = vs.Append(&b.varLengthPool, a)
+		}
+		b.AllocateInstruction().AsJump(vs, dst).Insert(b)
+	}
+	brz := func(b *builder, src, dst *basicBlock, c Value) {
+		b.SetCurrentBlock(src)
+		i := b.AllocateInstruction()
+		i.AsBrz(c, ValuesNil, dst)
+		b.InsertInstruction(i)
+	}
+	iconst := func(b *builder, blk *basicBlock, v uint32) Value {
+		b.SetCurrentBlock(blk)
+		return b.AllocateInstruction().AsIconst32(v).Insert(b).Return()
+	}
+	ret := func(b *builder, blk *basicBlock) {
+		b.SetCurrentBlock(blk)
+		b.AllocateInstruction().AsReturn(ValuesNil).Insert(b)
+	}
+	tailCall := func(b *builder, blk *basicBlock) {
+		b.SetCurrentBlock(blk)
+		ptr := b.AllocateInstruction().AsIconst64(0x1000).Insert(b).Return()
+		b.AllocateInstruction().AsTailCallReturnCallIndirect(ptr, sig, ValuesNil).Insert(b)
+		b.AllocateInstruction().AsReturn(ValuesNil).Insert(b)
+	}
+	sealAll := func(b *builder, blks ...*basicBlock) {
+		for _, blk := range blks {
+			b.Seal(blk)
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(b *builder)
+		exp   []BasicBlockID
+		// fallsTo, when set, is the block that must come right after the entry.
+		fallsTo BasicBlockID
+	}{
+		{
+			name: "a path that only returns goes last",
+			// 0 --> 1 (return)
+			// |
+			// v
+			// 2 (tail call)
+			setup: func(b *builder) {
+				b0, b1, b2 := b.allocateBasicBlock(), b.allocateBasicBlock(), b.allocateBasicBlock()
+				brz(b, b0, b1, iconst(b, b0, 0))
+				jump(b, b0, b2)
+				ret(b, b1)
+				tailCall(b, b2)
+				sealAll(b, b0, b1, b2)
+			},
+			exp:     []BasicBlockID{0, 2, 1},
+			fallsTo: 2,
+		},
+		{
+			name: "without a tail call the order stays",
+			setup: func(b *builder) {
+				b0, b1, b2 := b.allocateBasicBlock(), b.allocateBasicBlock(), b.allocateBasicBlock()
+				brz(b, b0, b1, iconst(b, b0, 0))
+				jump(b, b0, b2)
+				ret(b, b1)
+				ret(b, b2)
+				sealAll(b, b0, b1, b2)
+			},
+			exp: []BasicBlockID{0, 1, 2},
+		},
+		{
+			name: "a path that can enter a loop stays before the cold blocks",
+			// 0 --> 1 <--> 3 --> 4 (return)
+			// |
+			// v
+			// 2 (tail call)
+			setup: func(b *builder) {
+				b0, b1, b2, b3, b4 := b.allocateBasicBlock(), b.allocateBasicBlock(), b.allocateBasicBlock(),
+					b.allocateBasicBlock(), b.allocateBasicBlock()
+				brz(b, b0, b1, iconst(b, b0, 0))
+				jump(b, b0, b2)
+				jump(b, b1, b3)
+				brz(b, b3, b1, iconst(b, b3, 0))
+				jump(b, b3, b4)
+				ret(b, b4)
+				tailCall(b, b2)
+				sealAll(b, b0, b1, b2, b3, b4)
+			},
+			// 4 only returns and goes last; the loop stays before the tail call.
+			exp: []BasicBlockID{0, 5, 1, 3, 6, 2, 4},
+		},
+		{
+			name: "a branch hint keeps its edge",
+			// 0 -(hint: unlikely)-> 2 (tail call)
+			// |
+			// v
+			// 1 (return)
+			setup: func(b *builder) {
+				b0, b1, b2 := b.allocateBasicBlock(), b.allocateBasicBlock(), b.allocateBasicBlock()
+				brz(b, b0, b2, iconst(b, b0, 0))
+				jump(b, b0, b1)
+				b.MarkUnlikelyEdge(b0, b2)
+				ret(b, b1)
+				tailCall(b, b2)
+				sealAll(b, b0, b1, b2)
+			},
+			exp:     []BasicBlockID{0, 1, 2},
+			fallsTo: 1,
+		},
+		{
+			name: "exits with arguments into one shared return",
+			// 0 -(jump, arg)-> 3 (return) <-(jump, arg)- 1
+			// |                                          ^
+			// +------------------(brz)-------------------+
+			// 1 -(brz)-> 2 (tail call)
+			setup: func(b *builder) {
+				b0, b1, b2, b3 := b.allocateBasicBlock(), b.allocateBasicBlock(), b.allocateBasicBlock(), b.allocateBasicBlock()
+				b3.AddParam(b, TypeI32)
+				c0 := iconst(b, b0, 0)
+				a0 := iconst(b, b0, 7)
+				brz(b, b0, b1, c0)
+				jump(b, b0, b3, a0)
+				c1 := iconst(b, b1, 0)
+				a1 := iconst(b, b1, 8)
+				brz(b, b1, b2, c1)
+				jump(b, b1, b3, a1)
+				tailCall(b, b2)
+				ret(b, b3)
+				sealAll(b, b0, b1, b2, b3)
+			},
+			// The split edges into 3 come last, after 3.
+			exp:     []BasicBlockID{0, 1, 2, 3, 4, 5},
+			fallsTo: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBuilder().(*builder)
+			b.DeclareSignature(sig)
+			b.Init(sig)
+			tc.setup(b)
+			b.runPreBlockLayoutPasses()
+			b.runBlockLayoutPass()
+			var ids []BasicBlockID
+			for blk := b.BlockIteratorReversePostOrderBegin(); blk != nil; blk = b.BlockIteratorReversePostOrderNext() {
+				ids = append(ids, blk.(*basicBlock).id)
+			}
+			require.Equal(t, tc.exp, ids)
+			if tc.fallsTo != 0 {
+				// The entry's unconditional branch, the one that can fall through, goes to the block after it.
+				entry := b.basicBlocksPool.View(0)
+				require.Equal(t, OpcodeJump, entry.currentInstr.opcode)
+				require.Equal(t, tc.fallsTo, BasicBlockID(entry.currentInstr.rValue))
+			}
+		})
+	}
+}
