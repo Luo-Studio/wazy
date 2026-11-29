@@ -204,8 +204,10 @@ func (e *engine) getCompiledModuleFromCache(module *wasm.Module) (cm *compiledMo
 // memory from the importer's module context, where a build from before leaves zero.
 // "NATIV6" is code that reads the IDs of the module's types from the module context
 // itself, where code from before reads a pointer to them, and for a context laid out
-// in another order (see nativeapi.ModuleContextOffsetData).
-var magic = []byte{'N', 'A', 'T', 'I', 'V', '6'}
+// in another order (see nativeapi.ModuleContextOffsetData). "NATIV7" lays out the
+// paths of a tail-calling function that can only return after the rest (see
+// ssa.markExitPathsUnlikely): older entries would still run, but slower, so they miss.
+var magic = []byte{'N', 'A', 'T', 'I', 'V', '7'}
 
 // executablePadding returns the number of zero bytes between the end of the
 // code length field, which ends at offset in the entry, and the native code.
