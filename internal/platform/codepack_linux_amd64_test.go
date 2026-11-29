@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/samyfodil/wazy/internal/testing/require"
 )
@@ -16,6 +19,15 @@ func addrOf(b []byte) uintptr { return uintptr(unsafe.Pointer(unsafe.SliceData(b
 
 // mappingOf returns the permissions and the name of the mapping addr is in, from /proc/self/maps.
 func mappingOf(t *testing.T, addr uintptr) (perms, name string) {
+	perms, name, ok := mappingAt(t, addr)
+	if !ok {
+		t.Fatalf("no mapping at %#x", addr)
+	}
+	return
+}
+
+// mappingAt is mappingOf for an address that may be in no mapping.
+func mappingAt(t *testing.T, addr uintptr) (perms, name string, ok bool) {
 	f, err := os.Open("/proc/self/maps")
 	require.NoError(t, err)
 	defer f.Close()
@@ -28,10 +40,9 @@ func mappingOf(t *testing.T, addr uintptr) (perms, name string) {
 		if len(fields) > 5 {
 			name = fields[5]
 		}
-		return fields[1], name
+		return fields[1], name, true
 	}
-	t.Fatalf("no mapping at %#x", addr)
-	return
+	return "", "", false
 }
 
 // requirePacksCode skips the test where no region can be mapped, and fails it where one can and
@@ -41,7 +52,7 @@ func requirePacksCode(t *testing.T) {
 	if err != nil {
 		t.Skipf("no packed code segments here: %v", err)
 	}
-	unmapCodeSlab(rx, w)
+	require.NoError(t, unmapCodeSlab(rx, w))
 	code, _, err := AllocCodeSegment(1)
 	require.NoError(t, err)
 	packed := IsPackedCodeSegment(code)
@@ -299,4 +310,209 @@ func TestAllocCodeSegment_concurrent(t *testing.T) {
 	}
 	n, _ := PackedCodeSegments()
 	require.Equal(t, segments, n)
+}
+
+// fileOf returns the inode of the file that is mapped at addr and where in the file the mapping
+// begins, from /proc/self/maps.
+func fileOf(t *testing.T, addr uintptr) (inode, offset string) {
+	f, err := os.Open("/proc/self/maps")
+	require.NoError(t, err)
+	defer f.Close()
+	for sc := bufio.NewScanner(f); sc.Scan(); {
+		var lo, hi uintptr
+		fields := strings.Fields(sc.Text())
+		if _, err := fmt.Sscanf(fields[0], "%x-%x", &lo, &hi); err == nil && addr >= lo && addr < hi {
+			return fields[4], fields[2]
+		}
+	}
+	t.Fatalf("no mapping at %#x", addr)
+	return
+}
+
+// fillCodeRegions allocates segments of PackedCodeSegmentMax until there are regions more regions
+// than there were, and returns them as they run and as they are written.
+func fillCodeRegions(t *testing.T, regions int) (codes, ws [][]byte) {
+	_, was := PackedCodeSegments()
+	for {
+		code, w, err := AllocCodeSegment(PackedCodeSegmentMax)
+		require.NoError(t, err)
+		require.True(t, IsPackedCodeSegment(code))
+		codes, ws = append(codes, code), append(ws, w)
+		if _, now := PackedCodeSegments(); now >= was+regions {
+			return
+		}
+	}
+}
+
+// Every region is a part of the one file that the first region made, in a place of its own: a new
+// region makes no file, which a process that has given up making files could not do.
+func TestAllocCodeSegment_regionsOfOneFile(t *testing.T) {
+	requirePacksCode(t)
+	codes, ws := fillCodeRegions(t, 2)
+	inodes, offsets := map[string]bool{}, map[string]bool{}
+	for i := range codes {
+		inode, offset := fileOf(t, addrOf(codes[i]))
+		inodes[inode], offsets[offset] = true, true
+		writtenInode, writtenOffset := fileOf(t, addrOf(ws[i]))
+		require.Equal(t, inode, writtenInode)
+		require.Equal(t, offset, writtenOffset)
+	}
+	require.Equal(t, 1, len(inodes))
+	require.True(t, len(offsets) >= 2, "%d regions in the file", len(offsets))
+	for _, code := range codes {
+		require.NoError(t, MunmapCodeSegment(code))
+	}
+}
+
+// A region that is released gives its memory back: the region mapped next takes its place in the
+// file, and holds zeroes there, not what the last one left.
+func TestMunmapCodeSegment_releasesRegion(t *testing.T) {
+	requirePacksCode(t)
+	_, regions := PackedCodeSegments()
+	codes, ws := fillCodeRegions(t, 2)
+	places := map[string]bool{}
+	for i, w := range ws {
+		for j := range w {
+			w[j] = 0xaa
+		}
+		_, offset := fileOf(t, addrOf(codes[i]))
+		places[offset] = true
+	}
+	for _, code := range codes {
+		require.NoError(t, MunmapCodeSegment(code))
+	}
+	_, now := PackedCodeSegments()
+	require.True(t, now <= regions, "%d regions, and there were %d before two were filled", now, regions)
+	packedCode.mu.Lock()
+	kept := map[*codeSlab]bool{}
+	for _, s := range packedCode.slabs {
+		kept[s] = true
+	}
+	packedCode.mu.Unlock()
+	// What was released is mapped no more, at neither of its addresses.
+	gone := 0
+	for i, code := range codes {
+		packedCode.mu.Lock()
+		s, _, _ := packedCodeSlabOf(code)
+		packedCode.mu.Unlock()
+		if s != nil {
+			continue
+		}
+		gone++
+		for _, addr := range []uintptr{addrOf(code), addrOf(ws[i])} {
+			if perms, name, ok := mappingAt(t, addr); ok && strings.Contains(name, "memfd:wazy-code") {
+				t.Fatalf("a released region is still mapped at %#x (%s)", addr, perms)
+			}
+		}
+	}
+	require.True(t, gone >= packedCodeSlabSize/PackedCodeSegmentMax, "%d segments were in released regions", gone)
+
+	codes, _ = fillCodeRegions(t, 2)
+	fresh := 0
+	for _, code := range codes {
+		packedCode.mu.Lock()
+		s, _, _ := packedCodeSlabOf(code)
+		packedCode.mu.Unlock()
+		if kept[s] {
+			continue
+		}
+		fresh++
+		_, offset := fileOf(t, addrOf(code))
+		require.True(t, places[offset], "a new region is at %s of the file, where none was released", offset)
+		for j, b := range code {
+			if b != 0 {
+				t.Fatalf("byte %d of a segment in a new region is %#x", j, b)
+			}
+		}
+	}
+	require.True(t, fresh >= packedCodeSlabSize/PackedCodeSegmentMax, "%d segments in new regions", fresh)
+	for _, code := range codes {
+		require.NoError(t, MunmapCodeSegment(code))
+	}
+}
+
+// A region whose memory cannot be given back stays, and is used again: here one that is locked in
+// memory, which MADV_REMOVE refuses.
+func TestMunmapCodeSegment_regionKept(t *testing.T) {
+	requirePacksCode(t)
+	// What keeps the region it is in, so that the new one is not the only one.
+	pin, _, err := AllocCodeSegment(1)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, MunmapCodeSegment(pin)) }()
+
+	codes, _ := fillCodeRegions(t, 1)
+	packedCode.mu.Lock()
+	s, _, _ := packedCodeSlabOf(codes[len(codes)-1])
+	packedCode.mu.Unlock()
+	require.NotNil(t, s)
+	locked := unix.Mlock(s.w) == nil
+	_, regions := PackedCodeSegments()
+	for _, code := range codes {
+		require.NoError(t, MunmapCodeSegment(code))
+	}
+	if !locked {
+		t.Skip("no memory can be locked here")
+	}
+	require.Equal(t, 0, s.units.taken)
+	_, now := PackedCodeSegments()
+	require.Equal(t, regions, now)
+	require.NoError(t, unix.Munlock(s.w))
+
+	// The next segments fill it before a region is added.
+	codes, _ = fillCodeRegions(t, 1)
+	in := 0
+	for _, code := range codes {
+		packedCode.mu.Lock()
+		if got, _, _ := packedCodeSlabOf(code); got == s {
+			in++
+		}
+		packedCode.mu.Unlock()
+	}
+	require.Equal(t, packedCodeSlabSize/PackedCodeSegmentMax, in)
+	for _, code := range codes {
+		require.NoError(t, MunmapCodeSegment(code))
+	}
+}
+
+// fileLimitChildEnv says that the test binary is the child of TestAllocCodeSegment_fileSizeLimit.
+const fileLimitChildEnv = "WAZY_TEST_FILE_LIMIT_CHILD"
+
+// The file of the regions is no larger than the process may make a file (RLIMIT_FSIZE), and a larger
+// one is not asked for, which would be answered with SIGXFSZ. Segments that the file has no place
+// for get mappings of their own.
+func TestAllocCodeSegment_fileSizeLimit(t *testing.T) {
+	const limit = 2*packedCodeSlabSize + packedCodeSlabSize/2
+	if os.Getenv(fileLimitChildEnv) != "" {
+		// The first segment of this process, so that the file is made under the limit. SIGXFSZ
+		// has its default here: Go ends the process on it.
+		var was unix.Rlimit
+		require.NoError(t, unix.Getrlimit(unix.RLIMIT_FSIZE, &was))
+		require.NoError(t, unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: limit, Max: was.Max}))
+		packed, apart := 0, 0
+		for i := 0; i < 4*packedCodeSlabSize/PackedCodeSegmentMax; i++ {
+			code, w, err := AllocCodeSegment(PackedCodeSegmentMax)
+			require.NoError(t, err)
+			w[0], w[PackedCodeSegmentMax-1] = byte(i), byte(i)
+			require.NoError(t, SealCodeSegment(code))
+			require.Equal(t, byte(i), code[PackedCodeSegmentMax-1])
+			if IsPackedCodeSegment(code) {
+				packed++
+			} else {
+				apart++
+			}
+		}
+		_, regions := PackedCodeSegments()
+		fmt.Printf("FILE-LIMIT-CHILD packed=%d apart=%d regions=%d\n", packed, apart, regions)
+		return
+	}
+	requirePacksCode(t)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(exe, "-test.run=^TestAllocCodeSegment_fileSizeLimit$", "-test.v")
+	cmd.Env = append(os.Environ(), fileLimitChildEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	per := packedCodeSlabSize / PackedCodeSegmentMax
+	want := fmt.Sprintf("FILE-LIMIT-CHILD packed=%d apart=%d regions=2\n", 2*per, 2*per)
+	require.True(t, strings.Contains(string(out), want), string(out))
 }

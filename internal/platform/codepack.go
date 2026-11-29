@@ -22,6 +22,10 @@ import (
 // an object to map twice, which is a memfd, and nothing that tells the processor that code changed,
 // which only amd64 goes without: so regions exist on linux/amd64 and nowhere else (see mapCodeSlab),
 // and where one cannot be mapped every segment gets a mapping of its own, as before.
+//
+// The memfd is made with the first segment, and an engine allocates one when it is made (the code its
+// modules share). From then on packing calls mmap, munmap and madvise and nothing else, so a process
+// may make its engine and then forbid itself to make or to size files (see codeFile).
 
 // PackedCodeSegmentMax is the size up to which AllocCodeSegment packs a segment.
 const PackedCodeSegmentMax = 64 << 10
@@ -184,7 +188,7 @@ func (s *codeSlab) holds(at, size int) bool {
 
 // freePackedCodeSegment frees code if it is a packed segment, and reports whether it was one. The
 // memory then holds packedCodeFree, and the region goes when it was the last segment of a region that
-// is not the only one.
+// is not the only one and its memory can be given back.
 func freePackedCodeSegment(code []byte) bool {
 	if !packsCode {
 		return false
@@ -207,9 +211,8 @@ func freePackedCodeSegment(code []byte) bool {
 		gone[i] = packedCodeFree
 	}
 	s.units.give(first, n)
-	if s.units.taken == 0 && len(p.slabs) > 1 {
+	if s.units.taken == 0 && len(p.slabs) > 1 && unmapCodeSlab(s.rx, s.w) == nil {
 		p.slabs = append(p.slabs[:index], p.slabs[index+1:]...)
-		unmapCodeSlab(s.rx, s.w)
 	}
 	return true
 }

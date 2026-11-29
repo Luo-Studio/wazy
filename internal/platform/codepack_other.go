@@ -13,4 +13,4 @@ func mapCodeSlab(int) (rx, w []byte, err error) {
 	return nil, nil, errors.New("no packed code segments on this platform")
 }
 
-func unmapCodeSlab(rx, w []byte) {}
+func unmapCodeSlab(rx, w []byte) error { return nil }
